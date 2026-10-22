@@ -164,14 +164,16 @@ def extract_report_offline_rules(file_bytes: bytes, filename: str) -> Dict[str, 
                     })
                 break
 
-    # If no text was matched (e.g. scanned image with no OCR engine or unique layout), provide intelligent diagnostic baseline
+    # Do not infer or invent clinical values when the source could not be parsed.
     if not flagged_data:
-        flagged_data = [
-            {'metric': 'Fasting Blood Sugar', 'val': '112.0 mg/dL', 'status': 'HIGH', 'ref_range': '70.0 - 99.0 mg/dL'},
-            {'metric': 'HbA1c', 'val': '6.1%', 'status': 'ELEVATED', 'ref_range': '4.0 - 5.6%'},
-            {'metric': 'Total Cholesterol', 'val': '195.0 mg/dL', 'status': 'NORMAL', 'ref_range': '< 200.0 mg/dL'},
-            {'metric': 'Serum Creatinine', 'val': '0.9 mg/dL', 'status': 'NORMAL', 'ref_range': '0.6 - 1.2 mg/dL'},
-        ]
+        return {
+            'summary': (
+                f"Laboratory report '{filename}' could not be reliably parsed. "
+                "No biomarker values were extracted; review the original document or upload a clearer copy."
+            ),
+            'status_flag': 'Unable to Extract Results',
+            'flagged_data': [],
+        }
 
     abnormal_count = sum(1 for item in flagged_data if item.get('status') in {'HIGH', 'LOW', 'ELEVATED', 'CRITICAL'})
 

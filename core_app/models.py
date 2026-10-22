@@ -86,7 +86,7 @@ class AIRiskAssessment(models.Model):
     ]
 
     vital = models.OneToOneField(PatientVital, on_delete=models.CASCADE, related_name='ai_assessment')
-    risk_score = models.FloatField(help_text="Probability score 0.00 - 1.00")
+    risk_score = models.FloatField(help_text="Relative rule-based screening score 0.00 - 1.00; not a probability")
     risk_level = models.CharField(max_length=20, choices=RISK_LEVEL_CHOICES)
     predicted_condition = models.CharField(max_length=150, null=True, blank=True)
     recommendation = models.TextField(null=True, blank=True)

@@ -1,6 +1,7 @@
 from django.test import TestCase, Client
 from django.contrib.auth.models import User
-from core_app.models import Patient, DoctorProfile, SecureMessage
+from django.utils import timezone
+from core_app.models import Appointment, Patient, DoctorProfile, SecureMessage
 
 class SecureMessagingChatTests(TestCase):
     def setUp(self):
@@ -89,3 +90,52 @@ class SecureMessagingChatTests(TestCase):
         self.assertIsNotNone(reply)
         self.assertEqual(reply.receiver, self.patient_user)
         self.assertEqual(reply.body, 'Please check your blood pressure twice daily and drink enough fluids.')
+
+    def test_unassigned_doctor_cannot_view_or_modify_patient_records(self):
+        other_doctor_user = User.objects.create_user(
+            username='other_doctor',
+            password='Password123!'
+        )
+        DoctorProfile.objects.create(user=other_doctor_user)
+        self.client.login(username='other_doctor', password='Password123!')
+
+        detail_response = self.client.get(f'/doctor/patient/{self.patient.id}/')
+        case_sheet_response = self.client.get(f'/doctor/patient/{self.patient.id}/case-sheet/')
+        medication_response = self.client.post(
+            f'/doctor/patient/{self.patient.id}/add-medication/',
+            {'medicine_name': 'Test medicine', 'dosage': '10mg'}
+        )
+
+        self.assertEqual(detail_response.status_code, 404)
+        self.assertEqual(case_sheet_response.status_code, 404)
+        self.assertEqual(medication_response.status_code, 404)
+
+    def test_doctor_can_schedule_a_valid_appointment(self):
+        self.client.login(username='chat_doctor', password='Password123!')
+
+        response = self.client.post('/schedule/add/', {
+            'patient_id': self.patient.id,
+            'scheduled_date': timezone.localdate().isoformat(),
+            'scheduled_time': '09:30',
+            'appointment_type': 'ROUTINE',
+            'reason': 'Follow-up',
+        })
+
+        self.assertRedirects(response, '/doctor/')
+        appointment = Appointment.objects.get(patient=self.patient)
+        self.assertEqual(appointment.doctor, self.doctor)
+        self.assertEqual(appointment.status, 'SCHEDULED')
+        self.assertEqual(appointment.appointment_type, 'ROUTINE')
+
+    def test_doctor_cannot_schedule_past_appointment(self):
+        self.client.login(username='chat_doctor', password='Password123!')
+
+        response = self.client.post('/schedule/add/', {
+            'patient_id': self.patient.id,
+            'scheduled_date': '2000-01-01',
+            'scheduled_time': '09:30',
+            'appointment_type': 'ROUTINE',
+        })
+
+        self.assertRedirects(response, '/doctor/')
+        self.assertFalse(Appointment.objects.filter(patient=self.patient).exists())

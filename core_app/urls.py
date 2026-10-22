@@ -1,13 +1,45 @@
 from django.urls import path
+from django.contrib.auth import views as auth_views
+from django.urls import reverse_lazy
 from . import views
-from .views import simple_password_reset_view
 
 urlpatterns = [
     path('', views.home_view, name='home'),
     path('register/', views.register_view, name='register'),
     path('login/', views.login_view, name='login'),
     path('logout/', views.logout_view, name='logout'),
-    path('reset-password/', simple_password_reset_view, name='simple_password_reset'),
+    path(
+        'reset-password/',
+        auth_views.PasswordResetView.as_view(
+            template_name='simple_password_reset.html',
+            email_template_name='registration/password_reset_email.html',
+            subject_template_name='registration/password_reset_subject.txt',
+            success_url=reverse_lazy('password_reset_done'),
+        ),
+        name='simple_password_reset',
+    ),
+    path(
+        'reset-password/sent/',
+        auth_views.PasswordResetDoneView.as_view(
+            template_name='password_reset_done.html',
+        ),
+        name='password_reset_done',
+    ),
+    path(
+        'reset-password/<uidb64>/<token>/',
+        auth_views.PasswordResetConfirmView.as_view(
+            template_name='password_reset_confirm.html',
+            success_url=reverse_lazy('password_reset_complete'),
+        ),
+        name='password_reset_confirm',
+    ),
+    path(
+        'reset-password/complete/',
+        auth_views.PasswordResetCompleteView.as_view(
+            template_name='password_reset_complete.html',
+        ),
+        name='password_reset_complete',
+    ),
     path('patient/', views.patient_dashboard_view, name='patient_dashboard'),
     path('patient/clinical-note/<int:note_id>/mark-read/', views.mark_case_note_read, name='mark_case_note_read'),
     path('add-patient/', views.add_patient, name='add_patient'),

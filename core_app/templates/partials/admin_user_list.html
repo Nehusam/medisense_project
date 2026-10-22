@@ -3,10 +3,12 @@
     <td class="py-3.5 px-3 text-sm font-medium text-slate-200">@{{ user_obj.username }}</td>
     <td class="py-3.5 px-3 text-sm text-slate-400">{{ user_obj.email|default:"N/A" }}</td>
     <td class="py-3.5 px-3 text-sm">
-        {% if user_obj.is_staff or user_obj.is_superuser %}
+        {% if user_obj.is_superuser or user_obj.doctor_profile %}
             <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/20">
                 {% if user_obj.is_superuser %}Admin{% else %}Doctor{% endif %}
             </span>
+        {% elif user_obj.is_staff %}
+            <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/20">Staff</span>
         {% else %}
             <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                 Patient

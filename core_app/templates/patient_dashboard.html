@@ -318,13 +318,13 @@
         </div>
       </div>
 
-      <!-- AI Risk Evaluation Output -->
+      <!-- Vitals Risk Evaluation Output -->
       <div class="p-6 rounded-3xl border transition-colors flex flex-col justify-between"
            :class="theme === 'dark' ? 'bg-[#0a111e]/90 border-slate-800' : 'bg-white border-slate-200'">
         <div>
           <h3 class="text-sm font-bold uppercase tracking-wider text-cyan-400 mb-3 flex items-center gap-2">
             <span>🤖</span>
-            <span>AI Risk Assessment</span>
+            <span>Vitals Risk Assessment</span>
           </h3>
 
           {% if latest_vital and latest_vital.ai_assessment %}
@@ -336,7 +336,7 @@
                 
                 <div class="flex justify-between items-center font-bold text-xs">
                   <span>Level: {% if eval.risk_level == 'LOW' %}NORMAL{% else %}{{ eval.risk_level }}{% endif %}</span>
-                  <span class="font-mono text-[10px] px-2 py-0.5 rounded border opacity-80">Score: {{ eval.risk_score }}</span>
+                  <span class="font-mono text-[10px] px-2 py-0.5 rounded border opacity-80">Screening: {{ eval.risk_score|floatformat:0 }}%</span>
                 </div>
 
                 <p class="text-xs font-semibold">{{ eval.predicted_condition }}</p>
@@ -347,7 +347,7 @@
             <div class="p-6 text-center border border-dashed rounded-2xl text-xs text-slate-500 space-y-1"
                  :class="theme === 'dark' ? 'border-slate-800' : 'border-slate-300'">
               <p class="font-semibold text-slate-400">No Vitals Logged Today</p>
-              <p class="text-[11px]">Submit your vitals reading to trigger real-time AI risk evaluation.</p>
+              <p class="text-[11px]">Submit your readings to compare them with your configured targets.</p>
             </div>
           {% endif %}
         </div>

@@ -1,16 +1,15 @@
 import re
 import json
 import os
-import joblib
-import pandas as pd
-import numpy as np
 from django.shortcuts import render, get_object_or_404, redirect
-from django.http import HttpResponse, Http404
-from django.core.exceptions import PermissionDenied
-from django.db.models import Q
+from django.http import HttpResponse, Http404, HttpResponseForbidden
+from django.core.exceptions import ValidationError
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.db.models import OuterRef, Q, Subquery
 from django.contrib.auth.models import User
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from django.contrib.auth import authenticate, login, logout
@@ -18,16 +17,83 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.template.loader import render_to_string
 from django.http import JsonResponse
-from twilio.rest import Client
 from io import BytesIO
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from xml.sax.saxutils import escape
 from .models import Patient, DoctorProfile, PatientVital, PatientThreshold, PatientCaseSheetNote, AIRiskAssessment, Medication, Appointment, EmergencyAlert, DiagnosticReport, SecureMessage
 from .forms import SecureMessageForm
 from .ai_services import analyze_diagnostic_report
+
+def _get_doctor_patient_or_404(request, patient_id):
+    try:
+        doctor = request.user.doctor_profile
+    except DoctorProfile.DoesNotExist:
+        raise Http404
+
+    return get_object_or_404(Patient, id=patient_id, doctor=doctor)
+
+def _assess_vitals(patient, systolic_bp, diastolic_bp, heart_rate, blood_sugar, spo2_level):
+    thresholds = PatientThreshold.objects.filter(patient=patient).first()
+    min_systolic = thresholds.min_systolic_bp if thresholds else 90
+    max_systolic = thresholds.max_systolic_bp if thresholds else 140
+    min_diastolic = thresholds.min_diastolic_bp if thresholds else 60
+    max_diastolic = thresholds.max_diastolic_bp if thresholds else 90
+    min_blood_sugar = thresholds.min_blood_sugar if thresholds else 70
+    max_blood_sugar = thresholds.max_blood_sugar if thresholds else 180
+    min_spo2 = thresholds.min_spo2 if thresholds else 90
+
+    critical = (
+        systolic_bp >= 180
+        or diastolic_bp >= 120
+        or heart_rate < 40
+        or heart_rate > 150
+        or blood_sugar >= 300
+        or spo2_level < 90
+    )
+    if critical:
+        return (
+            0.95,
+            'CRITICAL',
+            'Critical vital readings detected',
+            'These readings need urgent clinical review. This screening result is not a diagnosis.',
+        )
+
+    outside_targets = (
+        systolic_bp < min_systolic
+        or systolic_bp > max_systolic
+        or diastolic_bp < min_diastolic
+        or diastolic_bp > max_diastolic
+        or blood_sugar < min_blood_sugar
+        or blood_sugar > max_blood_sugar
+        or spo2_level < min_spo2
+    )
+    if outside_targets:
+        return (
+            0.70,
+            'HIGH',
+            'One or more readings are outside configured targets',
+            'Review these readings with your care team. This screening result is not a diagnosis.',
+        )
+
+    near_targets = (
+        systolic_bp >= max_systolic - 10
+        or diastolic_bp >= max_diastolic - 5
+        or blood_sugar >= max_blood_sugar - 20
+        or spo2_level <= min_spo2 + 2
+    )
+    if near_targets:
+        return (
+            0.40,
+            'MODERATE',
+            'Readings are near configured target limits',
+            'Continue monitoring and discuss persistent changes with your care team.',
+        )
+
+    return (
+        0.10,
+        'LOW',
+        'Readings are within configured targets',
+        'Continue routine monitoring and follow your care team’s guidance.',
+    )
 
 def register_view(request):
     if request.method == 'POST':
@@ -73,6 +139,12 @@ def register_view(request):
             messages.error(request, "Passwords do not match.")
             return render(request, 'register.html')
 
+        if report_file:
+            file_ext = os.path.splitext(report_file.name)[1].lower()
+            if file_ext not in {'.pdf', '.jpg', '.jpeg', '.png'}:
+                messages.error(request, "Invalid report format. Upload a PDF, PNG, or JPEG file.")
+                return render(request, 'register.html')
+
         if User.objects.filter(username__iexact=username).exists():
             messages.error(request, f"Username '{username}' is already taken.")
             return render(request, 'register.html')
@@ -85,32 +157,36 @@ def register_view(request):
             first_name = name_parts[0]
             last_name = ' '.join(name_parts[1:])
 
-            user = User.objects.create_user(
-                username=username,
-                email=email,
-                password=password,
-                first_name=first_name,
-                last_name=last_name,
-                is_active=True
-            )
-
-            if role == 'doctor':
-                DoctorProfile.objects.create(user=user, age=age)
-            else:
-                
-                Patient.objects.create(
-                    user=user, 
-                    name=full_name, 
-                    age=age, 
-                    phone=phone
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    username=username,
+                    email=email,
+                    password=password,
+                    first_name=first_name,
+                    last_name=last_name,
+                    is_active=True
                 )
-                
-                if report_file:
-                    MedicalReport.objects.create(
+
+                if role == 'doctor':
+                    DoctorProfile.objects.create(user=user, age=age)
+                else:
+                    patient = Patient.objects.create(
                         user=user,
-                        title=report_file.name,
-                        report_file=report_file
+                        name=full_name,
+                        age=age,
+                        phone=phone
                     )
+
+                    if report_file:
+                        analysis_result = analyze_diagnostic_report(report_file, report_file.name)
+                        report_file.seek(0)
+                        DiagnosticReport.objects.create(
+                            patient=patient,
+                            summary=analysis_result.get('summary', 'Report uploaded for review.'),
+                            status_flag=analysis_result.get('status_flag', 'Diagnostic Analysis Completed'),
+                            flagged_data=analysis_result.get('flagged_data', []),
+                            report_file=report_file,
+                        )
 
             messages.success(request, "Registration successful! You can now log in immediately.")
             return redirect('login')
@@ -128,6 +204,12 @@ def login_view(request):
 
     # Capture 'next' URL parameter for post-login redirection
     next_url = request.POST.get('next', request.GET.get('next', ''))
+    if next_url and not url_has_allowed_host_and_scheme(
+        next_url,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        next_url = ''
 
     if request.method == 'POST':
         username_or_email = request.POST.get('username', '').strip()
@@ -179,34 +261,6 @@ def logout_view(request):
     logout(request)
     return redirect('home')
 
-def simple_password_reset_view(request):
-    if request.method == 'POST':
-        identifier = request.POST.get('username_or_email', '').strip()
-        new_password = request.POST.get('new_password', '').strip()
-        confirm_password = request.POST.get('confirm_password', '').strip()
-
-        if not identifier or not new_password:
-            messages.error(request, "All fields are required!")
-            return render(request, 'simple_password_reset.html')
-
-        if new_password != confirm_password:
-            messages.error(request, "Passwords do not match!")
-            return render(request, 'simple_password_reset.html')
-
-        user = User.objects.filter(username__iexact=identifier).first()
-        if not user:
-            user = User.objects.filter(email__iexact=identifier).first()
-
-        if user:
-            user.set_password(new_password)
-            user.save()
-            messages.success(request, f"Password updated for user '{user.username}'! Please log in.")
-            return redirect('login')
-        else:
-            messages.error(request, "No account found with this Username or Email.")
-
-    return render(request, 'simple_password_reset.html')
-
 @login_required
 @never_cache
 def admin_dashboard(request):
@@ -217,21 +271,24 @@ def admin_dashboard(request):
     show_unassigned = request.GET.get('filter') == 'unassigned'
     
     if show_unassigned:  
-        users = User.objects.filter(patient_profile__doctor__isnull=True).order_by('-date_joined')
+        users = User.objects.filter(
+            patient_profile__isnull=False,
+            patient_profile__doctor__isnull=True,
+        ).order_by('-date_joined')
     else:
         users = User.objects.all().order_by('-date_joined')
         if role == 'doctor':
-            users = users.filter(is_staff=True)
+            users = users.filter(doctor_profile__isnull=False)
         elif role == 'patient':
-            users = users.filter(is_staff=False)
+            users = users.filter(patient_profile__isnull=False)
 
     unassigned_patients_count = Patient.objects.filter(doctor__isnull=True).count()
 
     context = {
         'users': users,
         'total_users': User.objects.count(),
-        'active_doctors': User.objects.filter(is_staff=True).count(),
-        'active_patients': User.objects.filter(is_staff=False).count(),
+        'active_doctors': User.objects.filter(doctor_profile__user__is_active=True).count(),
+        'active_patients': User.objects.filter(patient_profile__user__is_active=True).count(),
         'unassigned_patients_count': unassigned_patients_count,
         'show_unassigned': show_unassigned,
         'selected_role': role,
@@ -243,8 +300,11 @@ def admin_dashboard(request):
     return render(request, 'admin_dashboard.html', context)
 
 @login_required
-@csrf_exempt
+@require_POST
 def delete_user(request, user_id):
+    if not request.user.is_staff and not request.user.is_superuser:
+        return HttpResponseForbidden()
+
     if request.method == 'POST':
         if request.user.id == user_id:
             return HttpResponse(status=400)
@@ -290,7 +350,7 @@ def patient_dashboard_view(request):
 
         upcoming_appointments = Appointment.objects.filter(
             patient=patient_profile,
-            status__iexact='CONFIRMED',  
+            status='SCHEDULED',
             scheduled_date__gte=today
         ).order_by('scheduled_date', 'scheduled_time')
 
@@ -338,7 +398,7 @@ def add_patient(request):
         condition = request.POST.get('condition', 'general')
 
         if patient_id:
-            patient = get_object_or_404(Patient, id=patient_id)
+            patient = get_object_or_404(Patient, id=patient_id, doctor__isnull=True)
             patient.doctor = current_doctor
             if condition:
                 patient.condition = condition
@@ -354,20 +414,35 @@ def add_patient(request):
     return render(request, 'add_patient.html', context)
 
 @login_required
+@require_POST
 def log_vitals_view(request):
-    if request.method == 'POST':
-        try:
-            patient_profile, _ = Patient.objects.get_or_create(
-                user=request.user,
-                defaults={'name': request.user.get_full_name() or request.user.username, 'age': 30}
-            )
+    try:
+        patient_profile = Patient.objects.get(user=request.user)
+    except Patient.DoesNotExist:
+        messages.error(request, 'A patient profile is required to log vitals.')
+        return redirect('patient_dashboard')
 
-            sys_bp = int(request.POST.get('systolic_bp', 120))
-            dia_bp = int(request.POST.get('diastolic_bp', 80))
-            hr = int(request.POST.get('heart_rate', 72))
-            sugar = float(request.POST.get('blood_sugar', 100.0))
-            spo2 = float(request.POST.get('spo2_level', 98.0))
+    try:
+        required_fields = ('systolic_bp', 'diastolic_bp', 'heart_rate', 'blood_sugar', 'spo2_level')
+        if any(not request.POST.get(field) for field in required_fields):
+            raise ValueError('Complete all five vital measurements before submitting.')
 
+        sys_bp = int(request.POST['systolic_bp'])
+        dia_bp = int(request.POST['diastolic_bp'])
+        hr = int(request.POST['heart_rate'])
+        sugar = float(request.POST['blood_sugar'])
+        spo2 = float(request.POST['spo2_level'])
+
+        if not 40 <= sys_bp <= 300 or not 20 <= dia_bp <= 200 or sys_bp <= dia_bp:
+            raise ValueError('Enter a valid systolic and diastolic blood pressure.')
+        if not 20 <= hr <= 250:
+            raise ValueError('Heart rate must be between 20 and 250 BPM.')
+        if not 20 <= sugar <= 1000:
+            raise ValueError('Blood glucose must be between 20 and 1000 mg/dL.')
+        if not 50 <= spo2 <= 100:
+            raise ValueError('SpO2 must be between 50 and 100 percent.')
+
+        with transaction.atomic():
             vital_entry = PatientVital.objects.create(
                 patient=patient_profile,
                 systolic_bp=sys_bp,
@@ -377,109 +452,14 @@ def log_vitals_view(request):
                 spo2_level=spo2
             )
 
-            # --- AI / ML Risk Assessment ---
-            # Determine a HighBP flag from the logged vitals (maps to CDC dataset feature)
-            high_bp_flag = 1 if (sys_bp > 140 or dia_bp > 90) else 0
-
-            # Map patient age to CDC age category (1-13 scale: 1=18-24, 9=60-64, 13=80+)
-            patient_age = getattr(patient_profile, 'age', 35)
-            if patient_age < 25:    age_cat = 1
-            elif patient_age < 30:  age_cat = 2
-            elif patient_age < 35:  age_cat = 3
-            elif patient_age < 40:  age_cat = 4
-            elif patient_age < 45:  age_cat = 5
-            elif patient_age < 50:  age_cat = 6
-            elif patient_age < 55:  age_cat = 7
-            elif patient_age < 60:  age_cat = 8
-            elif patient_age < 65:  age_cat = 9
-            elif patient_age < 70:  age_cat = 10
-            elif patient_age < 75:  age_cat = 11
-            elif patient_age < 80:  age_cat = 12
-            else:                   age_cat = 13
-
-            # Map blood sugar to HighChol proxy (elevated sugar often correlates with lipid issues)
-            high_chol_flag = 1 if sugar > 150 else 0
-
-            # Estimate BMI from SpO2 as a rough proxy (low SpO2 can indicate obesity/respiratory issue)
-            # Default to average BMI of 27 if no better info
-            bmi_estimate = 30.0 if spo2 < 95 else 25.0
-
-            # Load the trained ML model and the list of features it expects
-            model_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'data', 'diabetes_risk_model.pkl')
-            features_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'data', 'model_features.pkl')
-
-            risk_score = 0.15
-            risk_level = 'LOW'
-            condition = 'Normal Vitals'
-            recommendation = 'Maintain regular diet, hydration, and daily medication schedule.'
-
-            if os.path.exists(model_path) and os.path.exists(features_path):
-                ml_model = joblib.load(model_path)
-                model_features = joblib.load(features_path)
-
-                # Build the feature vector matching the CDC dataset columns
-                input_data = {
-                    'HighBP': high_bp_flag,
-                    'HighChol': high_chol_flag,
-                    'CholCheck': 1,
-                    'BMI': bmi_estimate,
-                    'Smoker': 0,
-                    'Stroke': 0,
-                    'HeartDiseaseorAttack': 0,
-                    'PhysActivity': 1,
-                    'Fruits': 1,
-                    'Veggies': 1,
-                    'HvyAlcoholConsump': 0,
-                    'AnyHealthcare': 1,
-                    'NoDocbcCost': 0,
-                    'GenHlth': 3,
-                    'MentHlth': 0,
-                    'PhysHlth': 0,
-                    'DiffWalk': 0,
-                    'Sex': 0,
-                    'Age': age_cat,
-                    'Education': 4,
-                    'Income': 5,
-                }
-
-                # Align the input dictionary to exactly match what the model was trained on
-                input_df = pd.DataFrame([input_data])
-                input_df = input_df.reindex(columns=model_features, fill_value=0)
-
-                # Get the probability of diabetes risk (class 1)
-                risk_proba = ml_model.predict_proba(input_df)[0][1]
-                risk_score = round(float(risk_proba), 4)
-
-                # Translate the probability into a risk level
-                # Also factor in critical vitals for the level label
-                if spo2 < 93 or sys_bp > 180 or sugar > 300:
-                    risk_level = 'CRITICAL'
-                    condition = 'Critical Vitals Detected'
-                    recommendation = 'Immediate clinical review required. Contact your doctor now.'
-                elif risk_score >= 0.60 or sys_bp > 140 or sugar > 180:
-                    risk_level = 'HIGH'
-                    condition = 'High Diabetes & Cardiovascular Risk'
-                    recommendation = 'High risk detected by AI. Schedule a clinical consultation soon.'
-                elif risk_score >= 0.35 or (130 <= sys_bp <= 140) or (120 <= sugar <= 180):
-                    risk_level = 'MODERATE'
-                    condition = 'Moderate Risk - Elevated Indicators'
-                    recommendation = 'Monitor vitals closely over the next 24-48 hours.'
-                else:
-                    risk_level = 'LOW'
-                    condition = 'Normal Vitals - Low Risk'
-                    recommendation = 'Maintain regular diet, hydration, and daily medication schedule.'
-            else:
-                # Fallback: if the model file is not found, use clinical rules
-                if sys_bp > 140 or dia_bp > 90 or sugar > 180 or spo2 < 93:
-                    risk_score = 0.88
-                    risk_level = 'CRITICAL'
-                    condition = 'Critical Vitals (Fallback Rules)'
-                    recommendation = 'Critical vitals detected. Immediate clinical review required.'
-                elif (130 <= sys_bp <= 140) or (120 <= sugar <= 180):
-                    risk_score = 0.55
-                    risk_level = 'MODERATE'
-                    condition = 'Elevated Indicators (Fallback Rules)'
-                    recommendation = 'Monitor vitals closely over the next 24 hours.'
+            risk_score, risk_level, condition, recommendation = _assess_vitals(
+                patient_profile,
+                sys_bp,
+                dia_bp,
+                hr,
+                sugar,
+                spo2,
+            )
 
             AIRiskAssessment.objects.create(
                 vital=vital_entry,
@@ -489,10 +469,12 @@ def log_vitals_view(request):
                 recommendation=recommendation
             )
 
-            messages.success(request, f"Vitals logged! AI Risk Score: {risk_score:.0%} ({risk_level})")
+        messages.success(request, f"Vitals logged! Screening index: {risk_score:.0%} ({risk_level})")
 
-        except Exception as e:
-            messages.error(request, f"Error saving vitals: {str(e)}")
+    except (ValueError, TypeError, OverflowError) as error:
+        messages.error(request, str(error))
+    except Exception:
+        messages.error(request, 'Unable to save vitals. Check the submitted values and try again.')
 
     return redirect('patient_dashboard')
 
@@ -501,39 +483,69 @@ def log_vitals_view(request):
 @never_cache
 def doctor_dashboard(request):
     try:
-        current_doctor = request.user.doctor_profile 
-        patients = Patient.objects.filter(doctor=current_doctor)
+        current_doctor = request.user.doctor_profile
+        today = timezone.now().date()
+        assigned_patients = Patient.objects.filter(doctor=current_doctor)
+        total_patients = assigned_patients.count()
+        search_query = request.GET.get('q', '').strip()
+        latest_risk = AIRiskAssessment.objects.filter(
+            vital__patient=OuterRef('pk')
+        ).order_by('-vital__logged_at').values('risk_level')[:1]
+        assigned_patients = assigned_patients.annotate(latest_risk_level=Subquery(latest_risk))
+        high_risk_patient_count = assigned_patients.filter(
+            latest_risk_level__in=['HIGH', 'CRITICAL']
+        ).count()
+        patients = assigned_patients
+        if search_query:
+            patients = assigned_patients.filter(
+                Q(name__icontains=search_query)
+                | Q(user__username__icontains=search_query)
+                | Q(user__first_name__icontains=search_query)
+                | Q(user__last_name__icontains=search_query)
+            )
+        report_count = DiagnosticReport.objects.filter(patient__doctor=current_doctor).count()
         active_sos_alerts = EmergencyAlert.objects.filter(doctor=current_doctor, is_resolved=False).order_by('-created_at')
         doctor_case_notes_query = PatientCaseSheetNote.objects.filter(
             doctor=current_doctor
         ).select_related('patient').order_by('-created_at')
         unread_case_notes_count = doctor_case_notes_query.filter(patient_read_at__isnull=True).count()
+        clinical_note_count = doctor_case_notes_query.count()
         doctor_case_notes = doctor_case_notes_query[:10]
         
 
-        today = timezone.now().date()
         weekly_schedules = Appointment.objects.filter(
             doctor=current_doctor,
+            status='SCHEDULED',
             scheduled_date__gte=today
         ).order_by('scheduled_date', 'scheduled_time')
 
     except DoctorProfile.DoesNotExist:
         current_doctor = None
         patients = Patient.objects.none()
+        total_patients = 0
         active_sos_alerts = EmergencyAlert.objects.none()
         weekly_schedules = Appointment.objects.none()
         doctor_case_notes = PatientCaseSheetNote.objects.none()
         unread_case_notes_count = 0
+        clinical_note_count = 0
+        high_risk_patient_count = 0
+        report_count = 0
 
     context = {
         'doctor': current_doctor,
         'patients': patients,
-        'total_patients': patients.count(),
+        'total_patients': total_patients,
         'active_sos_alerts': active_sos_alerts,
         'weekly_schedules': weekly_schedules, 
         'doctor_case_notes': doctor_case_notes,
         'unread_case_notes_count': unread_case_notes_count,
+        'high_risk_patient_count': high_risk_patient_count,
+        'report_count': report_count,
+        'clinical_note_count': clinical_note_count,
     }
+    if request.headers.get('HX-Request'):
+        return render(request, 'partials/doctor_patient_rows.html', context)
+
     return render(request, 'doctor_dashboard.html', context)
 
 
@@ -553,7 +565,7 @@ def mark_case_note_read(request, note_id):
 
 @login_required
 def patient_modal(request, patient_id):
-    patient = get_object_or_404(Patient, id=patient_id)
+    patient = _get_doctor_patient_or_404(request, patient_id)
     return render(request, 'partials/patient_modal_partial.html', {'patient': patient})
 
 
@@ -633,7 +645,7 @@ def vitals_history_api(request):
 
 @login_required
 def patient_detail_view(request, patient_id):
-    patient = get_object_or_404(Patient, id=patient_id)
+    patient = _get_doctor_patient_or_404(request, patient_id)
     latest_vital = PatientVital.objects.filter(patient=patient).order_by('-logged_at').first()
     latest_report = DiagnosticReport.objects.filter(patient=patient).order_by('-created_at').first()
     today = timezone.now().date()
@@ -655,7 +667,7 @@ def patient_detail_view(request, patient_id):
 
 @login_required
 def patient_case_sheet_view(request, patient_id):
-    patient = get_object_or_404(Patient, id=patient_id)
+    patient = _get_doctor_patient_or_404(request, patient_id)
     thresholds, _ = PatientThreshold.objects.get_or_create(patient=patient)
 
     if request.method == 'POST':
@@ -713,31 +725,35 @@ def patient_case_sheet_view(request, patient_id):
 
 
 @login_required
+@require_POST
 def update_patient_thresholds(request, patient_id):
-    patient = get_object_or_404(Patient, id=patient_id)
-
-    if request.method != 'POST':
-        return redirect('patient_case_sheet', patient_id=patient.id)
-
+    patient = _get_doctor_patient_or_404(request, patient_id)
     try:
-        current_doctor = request.user.doctor_profile
-    except DoctorProfile.DoesNotExist:
-        messages.error(request, 'Only doctors can configure patient thresholds.')
+        thresholds_data = {
+            'min_systolic_bp': int(request.POST.get('min_systolic_bp', 90)),
+            'max_systolic_bp': int(request.POST.get('max_systolic_bp', 140)),
+            'min_diastolic_bp': int(request.POST.get('min_diastolic_bp', 60)),
+            'max_diastolic_bp': int(request.POST.get('max_diastolic_bp', 90)),
+            'min_blood_sugar': float(request.POST.get('min_blood_sugar', 70)),
+            'max_blood_sugar': float(request.POST.get('max_blood_sugar', 180)),
+            'min_spo2': float(request.POST.get('min_spo2', 90)),
+        }
+    except (TypeError, ValueError):
+        messages.error(request, 'Enter numeric values for every threshold.')
         return redirect('patient_case_sheet', patient_id=patient.id)
 
-    if patient.doctor and patient.doctor != current_doctor:
-        messages.error(request, 'You can only update thresholds for your assigned patient.')
-        return redirect('doctor_dashboard')
-
-    thresholds_data = {
-        'min_systolic_bp': int(request.POST.get('min_systolic_bp', 90)),
-        'max_systolic_bp': int(request.POST.get('max_systolic_bp', 140)),
-        'min_diastolic_bp': int(request.POST.get('min_diastolic_bp', 60)),
-        'max_diastolic_bp': int(request.POST.get('max_diastolic_bp', 90)),
-        'min_blood_sugar': float(request.POST.get('min_blood_sugar', 70)),
-        'max_blood_sugar': float(request.POST.get('max_blood_sugar', 180)),
-        'min_spo2': float(request.POST.get('min_spo2', 90)),
-    }
+    if thresholds_data['min_systolic_bp'] >= thresholds_data['max_systolic_bp']:
+        messages.error(request, 'Minimum systolic BP must be lower than its maximum.')
+        return redirect('patient_case_sheet', patient_id=patient.id)
+    if thresholds_data['min_diastolic_bp'] >= thresholds_data['max_diastolic_bp']:
+        messages.error(request, 'Minimum diastolic BP must be lower than its maximum.')
+        return redirect('patient_case_sheet', patient_id=patient.id)
+    if thresholds_data['min_blood_sugar'] >= thresholds_data['max_blood_sugar']:
+        messages.error(request, 'Minimum blood sugar must be lower than its maximum.')
+        return redirect('patient_case_sheet', patient_id=patient.id)
+    if not 50 <= thresholds_data['min_spo2'] <= 100:
+        messages.error(request, 'Minimum SpO2 must be between 50 and 100 percent.')
+        return redirect('patient_case_sheet', patient_id=patient.id)
 
     PatientThreshold.objects.update_or_create(patient=patient, defaults=thresholds_data)
     messages.success(request, 'Patient threshold targets updated successfully.')
@@ -746,7 +762,16 @@ def update_patient_thresholds(request, patient_id):
 
 @login_required
 def export_case_sheet_pdf(request, patient_id):
-    patient = get_object_or_404(Patient, id=patient_id)
+    patient = _get_doctor_patient_or_404(request, patient_id)
+    try:
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+        from reportlab.lib.units import mm
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    except ImportError:
+        messages.error(request, 'PDF export is unavailable. Install the project requirements and try again.')
+        return redirect('patient_case_sheet', patient_id=patient.id)
+
     vital_history = PatientVital.objects.filter(patient=patient).order_by('-logged_at')
     case_notes = PatientCaseSheetNote.objects.filter(patient=patient).order_by('-created_at')
 
@@ -817,8 +842,8 @@ def export_case_sheet_pdf(request, patient_id):
         for note in case_notes:
             note_rows.append([
                 Paragraph(f"{note.created_at.strftime('%Y-%m-%d %H:%M')}<br/>Dr. {note.doctor.user.get_full_name() or note.doctor.user.username if note.doctor else 'Clinical Team'}", body_style),
-                Paragraph(f"{note.clinical_impression}", body_style),
-                Paragraph(f"{note.recommended_action or '—'}", body_style),
+                Paragraph(escape(note.clinical_impression), body_style),
+                Paragraph(escape(note.recommended_action or 'No action recorded'), body_style),
             ])
         notes_table = Table(note_rows, colWidths=[38 * mm, 82 * mm, 38 * mm])
         notes_table.setStyle(
@@ -869,37 +894,35 @@ def export_case_sheet_pdf(request, patient_id):
     return response
     
 @login_required
+@require_POST
 def add_medication_view(request, patient_id):
-    if request.method == 'POST':
-        patient = get_object_or_404(Patient, id=patient_id)
-        med_name = request.POST.get('medicine_name', '').strip()
-        dosage = request.POST.get('dosage', '').strip()
-        timing = request.POST.get('timing', 'Morning')
+    patient = _get_doctor_patient_or_404(request, patient_id)
+    med_name = request.POST.get('medicine_name', '').strip()
+    dosage = request.POST.get('dosage', '').strip()
+    timing = request.POST.get('timing', 'Morning')
 
-        if med_name and dosage:
-            Medication.objects.create(
-                patient=patient,
-                medicine_name=med_name,
-                dosage=dosage,
-                timing=timing
-            )
-            messages.success(request, f"Prescription added for {patient.name}!")
-        else:
-            messages.error(request, "Please fill in all medication details.")
-
+    if med_name and dosage:
+        Medication.objects.create(
+            patient=patient,
+            prescribed_by=request.user.doctor_profile,
+            medicine_name=med_name,
+            dosage=dosage,
+            timing=timing
+        )
+        messages.success(request, f"Prescription added for {patient.name}!")
+    else:
+        messages.error(request, "Please fill in all medication details.")
     return redirect('patient_detail', patient_id=patient_id)
 
 
 @login_required
+@require_POST
 def toggle_medication_view(request, med_id):
     medication = get_object_or_404(Medication, id=med_id)
     today = timezone.now().date()
 
-    # If the user is a patient, make sure they own this medication
-    if hasattr(request.user, 'patient_profile'):
-        if medication.patient != request.user.patient_profile:
-            messages.error(request, "You are not authorized to update this medication.")
-            return redirect('patient_dashboard')
+    if not hasattr(request.user, 'patient_profile') or medication.patient != request.user.patient_profile:
+        raise Http404
 
     # Enforce single click per day: if already taken today, prevent re-clicking
     if medication.is_taken_today and medication.last_taken_date == today:
@@ -915,57 +938,58 @@ def toggle_medication_view(request, med_id):
     return redirect('patient_dashboard')    
 
 @login_required
+@require_POST
 def create_appointment_view(request, patient_id):
-    patient = get_object_or_404(Patient, id=patient_id)
-    doctor = get_object_or_404(DoctorProfile, user=request.user)
-
-    if request.method == 'POST':
-        scheduled_date = request.POST.get('scheduled_date')
-        scheduled_time = request.POST.get('scheduled_time')
-        appointment_type = request.POST.get('appointment_type')
-        reason = request.POST.get('reason')
-
-        Appointment.objects.create(
-            doctor=doctor,
-            patient=patient,
-            scheduled_date=scheduled_date,
-            scheduled_time=scheduled_time,
-            appointment_type=appointment_type,
-            reason=reason
-        )
-        messages.success(request, f"Appointment scheduled for {patient.user.username} successfully!")
-        return redirect('patient_detail', patient_id=patient.id)
-
+    patient = _get_doctor_patient_or_404(request, patient_id)
+    appointment = Appointment(
+        doctor=request.user.doctor_profile,
+        patient=patient,
+        scheduled_date=request.POST.get('scheduled_date'),
+        scheduled_time=request.POST.get('scheduled_time'),
+        appointment_type=request.POST.get('appointment_type', 'ROUTINE'),
+        reason=request.POST.get('reason', '').strip(),
+    )
+    try:
+        appointment.full_clean()
+        if appointment.scheduled_date < timezone.localdate():
+            raise ValidationError('Appointment date must be today or later.')
+        appointment.save()
+        messages.success(request, f"Appointment scheduled for {patient.name} successfully!")
+    except ValidationError:
+        messages.error(request, 'Please check the appointment date, time, and type.')
     return redirect('patient_detail', patient_id=patient.id)
 
 @login_required
+@require_POST
 def schedule_appointment_view(request):
-    if request.method == 'POST':
-        patient_id = request.POST.get('patient_id')
-        scheduled_date = request.POST.get('scheduled_date')
-        scheduled_time = request.POST.get('scheduled_time')
-        appointment_type = request.POST.get('appointment_type', 'Follow-up')
-        reason = request.POST.get('reason', '')
+    try:
+        current_doctor = request.user.doctor_profile
+    except DoctorProfile.DoesNotExist:
+        raise Http404
 
-        try:
-            current_doctor = request.user.doctor_profile
-            patient = Patient.objects.get(id=patient_id)
-
-            # Save to Database
-            Appointment.objects.create(
-                doctor=current_doctor,
-                patient=patient,
-                scheduled_date=scheduled_date,
-                scheduled_time=scheduled_time,
-                appointment_type=appointment_type,
-                reason=reason,
-                status='Confirmed'
-            )
-            messages.success(request, "Schedule created successfully!")
-        except (DoctorProfile.DoesNotExist, Patient.DoesNotExist) as e:
-            messages.error(request, f"Error creating schedule: {str(e)}")
-            
+    patient = get_object_or_404(
+        Patient,
+        id=request.POST.get('patient_id'),
+        doctor=current_doctor,
+    )
+    appointment = Appointment(
+        doctor=current_doctor,
+        patient=patient,
+        scheduled_date=request.POST.get('scheduled_date'),
+        scheduled_time=request.POST.get('scheduled_time'),
+        appointment_type=request.POST.get('appointment_type', 'ROUTINE'),
+        reason=request.POST.get('reason', '').strip(),
+    )
+    try:
+        appointment.full_clean()
+        if appointment.scheduled_date < timezone.localdate():
+            raise ValidationError('Appointment date must be today or later.')
+        appointment.save()
+        messages.success(request, "Schedule created successfully!")
+    except ValidationError:
+        messages.error(request, 'Please check the appointment date, time, and type.')
     return redirect('doctor_dashboard')
+
 
 @csrf_exempt
 @login_required
@@ -973,8 +997,8 @@ def trigger_sos_alert(request):
     if request.method == "POST":
         try:
             patient = Patient.objects.get(user=request.user)
-            doctor = patient.doctor 
-            
+            doctor = patient.doctor
+
             # If patient is not linked to a doctor, assign first available doctor or default
             if not doctor:
                 doctor = DoctorProfile.objects.first()
@@ -989,15 +1013,16 @@ def trigger_sos_alert(request):
                 messages.error(request, "SOS Alert sent to Doctor!")
         except Exception as e:
             messages.error(request, f"Failed to send SOS: {str(e)}")
-            
+
     return redirect(request.META.get('HTTP_REFERER', '/'))
+
 
 @login_required
 def check_emergencies(request):
     try:
         doctor = request.user.doctor_profile
         active_alerts = EmergencyAlert.objects.filter(doctor=doctor, is_resolved=False).order_by('-created_at')
-        
+
         if active_alerts.exists():
             alerts_html = ""
             for alert in active_alerts:
