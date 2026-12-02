@@ -8,6 +8,8 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- HTMX CDN -->
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <!-- Chart.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script>
         tailwind.config = {
             darkMode: 'class',
@@ -26,6 +28,16 @@
 
     <!-- Top Navigation Bar -->
     <nav class="w-full px-6 md:px-10 py-4 flex items-center justify-between border-b border-slate-800 bg-[#0F172A]/80 backdrop-blur-md sticky top-0 z-40">
+        <!-- Brand -->
+        <div class="flex items-center space-x-2.5">
+            <div class="w-8 h-8 rounded-xl bg-cyan-500/20 border border-cyan-400/30 flex items-center justify-center text-cyan-400 font-bold text-sm">
+                M
+            </div>
+            <div>
+                <span class="text-base font-bold tracking-tight text-white">MediSense</span>
+                <span class="ml-1.5 text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30">Admin</span>
+            </div>
+        </div>
 
         <!-- User Info & Logout -->
         <div class="flex items-center space-x-4">
@@ -46,11 +58,32 @@
 
     <!-- Main Container -->
     <main class="w-full max-w-7xl mx-auto px-4 md:px-8 py-8 space-y-8">
-        
+
+        <!-- Django Flash Messages -->
+        {% if messages %}
+        <div class="space-y-2">
+            {% for message in messages %}
+            <div class="p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between
+                        {% if message.tags == 'error' %}bg-rose-500/10 border-rose-500/30 text-rose-300
+                        {% else %}bg-emerald-500/10 border-emerald-500/30 text-emerald-300{% endif %}">
+                <span>{{ message }}</span>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
         <!-- Header -->
-        <div>
-            <h1 class="text-2xl md:text-3xl font-bold tracking-tight text-white">System Administration</h1>
-            <p class="text-sm text-slate-400 mt-0.5">Platform metrics, account governance, and system logs.</p>
+        <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+                <h1 class="text-2xl md:text-3xl font-bold tracking-tight text-white">System Administration</h1>
+                <p class="text-sm text-slate-400 mt-0.5">Platform metrics, account governance, analytics, and pharmacy verification.</p>
+            </div>
+            {% if show_unassigned %}
+            <a href="{% url 'admin_dashboard' %}"
+               class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+                ← Show All Users
+            </a>
+            {% endif %}
         </div>
 
         <!-- Top Stat Cards (HTMX Filter Buttons) -->
@@ -60,10 +93,10 @@
                     hx-get="{% url 'admin_dashboard' %}?role=all"
                     hx-target="#user-table-body"
                     hx-swap="innerHTML"
-                    class="group text-left bg-slate-900/60 border border-slate-800 backdrop-blur-md p-5 rounded-2xl flex justify-between items-center shadow-lg cursor-pointer hover:border-cyan-500/50 hover:bg-slate-800/80 transition">
+                    class="group text-left bg-slate-900/60 border {% if selected_role == 'all' and not show_unassigned %}border-cyan-500/50{% else %}border-slate-800{% endif %} backdrop-blur-md p-5 rounded-2xl flex justify-between items-center shadow-lg cursor-pointer hover:border-cyan-500/50 hover:bg-slate-800/80 transition">
                 <div>
                     <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Registered Users</p>
-                    <p class="text-2xl font-bold text-white mt-1">{{ total_users }}</p>
+                    <p id="stat-total-users" class="text-2xl font-bold text-white mt-1">{{ total_users }}</p>
                 </div>
                 <div class="p-3 bg-purple-500/10 text-purple-400 rounded-xl border border-purple-500/20">
                     👥
@@ -75,10 +108,10 @@
                     hx-get="{% url 'admin_dashboard' %}?role=doctor"
                     hx-target="#user-table-body"
                     hx-swap="innerHTML"
-                    class="group text-left bg-slate-900/60 border border-slate-800 backdrop-blur-md p-5 rounded-2xl flex justify-between items-center shadow-lg cursor-pointer hover:border-cyan-500/50 hover:bg-slate-800/80 transition">
+                    class="group text-left bg-slate-900/60 border {% if selected_role == 'doctor' %}border-sky-500/50{% else %}border-slate-800{% endif %} backdrop-blur-md p-5 rounded-2xl flex justify-between items-center shadow-lg cursor-pointer hover:border-cyan-500/50 hover:bg-slate-800/80 transition">
                 <div>
                     <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Active Doctors</p>
-                    <p class="text-2xl font-bold text-sky-400 mt-1">{{ active_doctors }}</p>
+                    <p id="stat-active-doctors" class="text-2xl font-bold text-sky-400 mt-1">{{ active_doctors }}</p>
                 </div>
                 <div class="p-3 bg-sky-500/10 text-sky-400 rounded-xl border border-sky-500/20">
                     🩺
@@ -90,10 +123,10 @@
                     hx-get="{% url 'admin_dashboard' %}?role=patient"
                     hx-target="#user-table-body"
                     hx-swap="innerHTML"
-                    class="group text-left bg-slate-900/60 border border-slate-800 backdrop-blur-md p-5 rounded-2xl flex justify-between items-center shadow-lg cursor-pointer hover:border-cyan-500/50 hover:bg-slate-800/80 transition">
+                    class="group text-left bg-slate-900/60 border {% if selected_role == 'patient' %}border-emerald-500/50{% else %}border-slate-800{% endif %} backdrop-blur-md p-5 rounded-2xl flex justify-between items-center shadow-lg cursor-pointer hover:border-cyan-500/50 hover:bg-slate-800/80 transition">
                 <div>
                     <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Active Patients</p>
-                    <p class="text-2xl font-bold text-emerald-400 mt-1">{{ active_patients }}</p>
+                    <p id="stat-active-patients" class="text-2xl font-bold text-emerald-400 mt-1">{{ active_patients }}</p>
                 </div>
                 <div class="p-3 bg-emerald-500/10 text-emerald-400 rounded-xl border border-emerald-500/20">
                     🏥
@@ -102,34 +135,91 @@
         </div>
 
         <!-- Alert Notifications Panel -->
-{% if unassigned_patients_count > 0 %}
-<div class="mb-6 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between">
-    <div class="flex items-center gap-3">
-        <span class="text-amber-400 text-xl">⚠️</span>
-        <div>
-            <h4 class="text-sm font-semibold text-amber-400 uppercase tracking-wider">System Action Required</h4>
-            <p class="text-xs text-slate-300 mt-0.5">
-                There are <span class="font-bold text-amber-300">{{ unassigned_patients_count }}</span> patient(s) waiting for primary doctor assignment.
-            </p>
+        {% if unassigned_patients_count > 0 %}
+        <div class="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+                <span class="text-amber-400 text-xl">⚠️</span>
+                <div>
+                    <h4 class="text-sm font-semibold text-amber-400 uppercase tracking-wider">System Action Required</h4>
+                    <p class="text-xs text-slate-300 mt-0.5">
+                        There are <span class="font-bold text-amber-300">{{ unassigned_patients_count }}</span> patient(s) waiting for primary doctor assignment.
+                    </p>
+                </div>
+            </div>
+            {% if show_unassigned %}
+            <a href="{% url 'admin_dashboard' %}" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-4 py-2 rounded-xl text-xs font-bold transition-all inline-block border border-slate-700">
+                Clear Filter
+            </a>
+            {% else %}
+            <a href="?filter=unassigned" class="bg-amber-500 hover:bg-amber-600 text-black px-4 py-2 rounded-xl text-xs font-bold transition-all inline-block">
+                Attention Needed
+            </a>
+            {% endif %}
         </div>
-    </div>
-    <a href="?filter=unassigned" class="bg-amber-500 hover:bg-amber-600 text-black px-4 py-2 rounded-xl text-xs font-bold transition-all inline-block">
-    Attention Needed
-</a>
-</div>
-{% endif %}
+        {% endif %}
+
+        <!-- Platform Analytics Overview -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div class="bg-slate-900/60 border border-slate-800 backdrop-blur-md rounded-2xl p-6 shadow-xl">
+                <div class="flex items-center justify-between mb-4">
+                    <div>
+                        <h2 class="text-base font-bold text-white">User Distribution</h2>
+                        <p class="text-xs text-slate-400">Active Doctors vs. Active Patients</p>
+                    </div>
+                    <span class="text-xs font-mono text-cyan-400 bg-cyan-500/10 px-2.5 py-1 rounded-full border border-cyan-500/20">
+                        {{ total_users }} Total
+                    </span>
+                </div>
+                <div class="h-48">
+                    <canvas id="userRoleChart"></canvas>
+                </div>
+            </div>
+
+            <div class="bg-slate-900/60 border border-slate-800 backdrop-blur-md rounded-2xl p-6 shadow-xl">
+                <div class="flex items-center justify-between mb-4">
+                    <div>
+                        <h2 class="text-base font-bold text-white">Prescription Refill Analytics</h2>
+                        <p class="text-xs text-slate-400">System-wide medication inventory &amp; refill status</p>
+                    </div>
+                    <span class="text-xs font-mono text-purple-300 bg-purple-500/10 px-2.5 py-1 rounded-full border border-purple-500/20">
+                        {{ active_prescriptions_count }} Active Rx
+                    </span>
+                </div>
+                <div class="h-48">
+                    <canvas id="refillStatusChart"></canvas>
+                </div>
+            </div>
+        </div>
 
         <!-- Recent Accounts Table -->
         <div class="bg-slate-900/60 border border-slate-800 backdrop-blur-md rounded-2xl p-6 space-y-6 shadow-xl">
-            <div class="flex items-center justify-between border-b border-slate-800 pb-4">
-                <h2 class="text-lg font-bold text-white">Recent System Registrations</h2>
-                <span class="text-xs bg-purple-500/10 text-purple-400 px-3 py-1 rounded-full border border-purple-500/20">System Wide</span>
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+                <div class="flex items-center gap-3">
+                    <h2 class="text-lg font-bold text-white">Recent System Registrations</h2>
+                    <span class="text-xs bg-purple-500/10 text-purple-400 px-3 py-1 rounded-full border border-purple-500/20">
+                        {% if show_unassigned %}Unassigned Patients{% else %}System Wide{% endif %}
+                    </span>
+                </div>
+
+                <!-- HTMX Live Search -->
+                <div class="w-full sm:w-64">
+                    <input type="search"
+                           name="q"
+                           value="{{ search_query }}"
+                           placeholder="Search username or email..."
+                           hx-get="{% url 'admin_dashboard' %}{% if show_unassigned %}?filter=unassigned{% elif selected_role %}?role={{ selected_role }}{% endif %}"
+                           hx-trigger="keyup changed delay:300ms, search"
+                           hx-target="#user-table-body"
+                           hx-swap="innerHTML"
+                           class="w-full text-xs bg-slate-950/70 border border-slate-700 rounded-xl px-3.5 py-2 text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400">
+                </div>
             </div>
 
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-sm border-collapse">
                     <thead class="text-xs text-slate-400 uppercase border-b border-slate-800">
                         <tr>
+                            <th class="pb-3 px-3 w-12">#</th>
                             <th class="pb-3 px-3">Username</th>
                             <th class="pb-3 px-3">Email</th>
                             <th class="pb-3 px-3">Role</th>
@@ -144,6 +234,147 @@
             </div>
         </div>
 
+        <!-- Pharmacy Verification Desk -->
+        <div class="bg-slate-900/60 border border-slate-800 backdrop-blur-md rounded-2xl p-6 space-y-6 shadow-xl">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Pharmacy Verification Desk</h2>
+                    <p class="text-xs text-slate-400 mt-0.5">Verify patient medicine refills, track pill inventory, and monitor refill latency.</p>
+                </div>
+                <span class="text-xs px-3 py-1 rounded-full border {% if pending_refills_count > 0 %}bg-amber-500/10 text-amber-400 border-amber-500/30{% else %}bg-emerald-500/10 text-emerald-400 border-emerald-500/30{% endif %}">
+                    {{ pending_refills_count }} Pending / Overdue Refill{{ pending_refills_count|pluralize }}
+                </span>
+            </div>
+
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-sm border-collapse">
+                    <thead class="text-xs text-slate-400 uppercase border-b border-slate-800">
+                        <tr>
+                            <th class="pb-3 px-3">Patient</th>
+                            <th class="pb-3 px-3">Medication</th>
+                            <th class="pb-3 px-3">Pills Left</th>
+                            <th class="pb-3 px-3">Refill Due</th>
+                            <th class="pb-3 px-3">Status</th>
+                            <th class="pb-3 px-3 text-center">Verification</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-800/60">
+                        {% for med in pharmacy_medications %}
+                        <tr class="hover:bg-slate-800/40 transition">
+                            <td class="py-3 px-3 font-medium text-slate-200">{{ med.patient.name }}</td>
+                            <td class="py-3 px-3 text-slate-300">
+                                {{ med.medicine_name }}
+                                <span class="text-xs text-slate-400">({{ med.dosage }})</span>
+                            </td>
+                            <td class="py-3 px-3 font-mono text-xs text-slate-300">{{ med.remaining_pills }} / {{ med.total_quantity }}</td>
+                            <td class="py-3 px-3 text-xs text-slate-400">
+                                {% if med.refill_due_date %}
+                                    {{ med.refill_due_date|date:"M d, Y" }}
+                                    {% if med.refill_latency_days > 0 %}
+                                        <span class="text-rose-400 font-semibold">(+{{ med.refill_latency_days }}d late)</span>
+                                    {% endif %}
+                                {% else %}
+                                    —
+                                {% endif %}
+                            </td>
+                            <td class="py-3 px-3">
+                                {% if med.pharmacy_status == 'OVERDUE' %}
+                                    <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30">Overdue</span>
+                                {% elif med.pharmacy_status == 'REFILL_REQUESTED' %}
+                                    <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">Refill Requested</span>
+                                {% elif med.pharmacy_status == 'DUE_FOR_REFILL' %}
+                                    <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/30">Due for Refill</span>
+                                {% elif med.pharmacy_status == 'VERIFIED_DISPENSED' %}
+                                    <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Verified &amp; Dispensed</span>
+                                {% else %}
+                                    <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-700/50 text-slate-300 border border-slate-600/40">In Stock</span>
+                                {% endif %}
+                            </td>
+                            <td class="py-3 px-3 text-center">
+                                <form action="{% url 'verify_pharmacy_refill' med.id %}" method="POST" class="inline">
+                                    {% csrf_token %}
+                                    <button type="submit"
+                                            class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 transition cursor-pointer">
+                                        Verify Refill
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="6" class="py-6 text-center text-slate-500 text-xs">No prescriptions found for pharmacy verification.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
     </main>
+
+    <script>
+        (function () {
+            if (typeof Chart === 'undefined') return;
+            const refillCounts = {{ refill_status_counts_json|safe }};
+
+            const roleCtx = document.getElementById('userRoleChart');
+            if (roleCtx) {
+                new Chart(roleCtx, {
+                    type: 'doughnut',
+                    data: {
+                        labels: ['Active Doctors', 'Active Patients'],
+                        datasets: [{
+                            data: [{{ active_doctors }}, {{ active_patients }}],
+                            backgroundColor: ['rgba(56, 189, 248, 0.75)', 'rgba(16, 185, 129, 0.75)'],
+                            borderColor: ['#0F172A', '#0F172A'],
+                            borderWidth: 2
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { position: 'bottom', labels: { color: '#cbd5e1', font: { size: 11 } } }
+                        }
+                    }
+                });
+            }
+
+            const refillCtx = document.getElementById('refillStatusChart');
+            if (refillCtx) {
+                new Chart(refillCtx, {
+                    type: 'bar',
+                    data: {
+                        labels: ['In Stock', 'Due / Requested', 'Overdue', 'Verified'],
+                        datasets: [{
+                            label: 'Prescriptions',
+                            data: [
+                                refillCounts.in_stock,
+                                refillCounts.due_or_requested,
+                                refillCounts.overdue,
+                                refillCounts.verified
+                            ],
+                            backgroundColor: [
+                                'rgba(148, 163, 184, 0.7)',
+                                'rgba(245, 158, 11, 0.75)',
+                                'rgba(244, 63, 94, 0.75)',
+                                'rgba(16, 185, 129, 0.75)'
+                            ],
+                            borderRadius: 6
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { display: false } },
+                        scales: {
+                            x: { ticks: { color: '#94a3b8', font: { size: 11 } }, grid: { display: false } },
+                            y: { beginAtZero: true, ticks: { precision: 0, color: '#94a3b8', font: { size: 11 } }, grid: { color: 'rgba(148,163,184,0.1)' } }
+                        }
+                    }
+                });
+            }
+        })();
+    </script>
 </body>
 </html>

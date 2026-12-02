@@ -3,30 +3,34 @@
 {% block content %}
 <div class="min-h-screen bg-[#050913] text-white p-6 md:p-10 font-sans">
   <div class="max-w-6xl mx-auto space-y-6">
-    
+
     <!-- Messages Display -->
     {% if messages %}
-      <div class="space-y-2">
-        {% for message in messages %}
-          <div class="p-3 rounded-2xl border text-xs font-semibold flex items-center justify-between
+    <div class="space-y-2">
+      {% for message in messages %}
+      <div class="p-3 rounded-2xl border text-xs font-semibold flex items-center justify-between
                       {% if message.tags == 'error' %}bg-rose-500/10 border-rose-500/30 text-rose-400
                       {% else %}bg-emerald-500/10 border-emerald-500/30 text-emerald-400{% endif %}">
-            <span>{{ message }}</span>
-          </div>
-        {% endfor %}
+        <span>{{ message }}</span>
       </div>
+      {% endfor %}
+    </div>
     {% endif %}
 
     <!-- Top Action Bar -->
-    <div class="flex flex-col items-start justify-between gap-3 border-b border-slate-800 pb-4 sm:flex-row sm:items-center">
-      <a href="{% url 'doctor_dashboard' %}" class="text-xs text-cyan-400 font-semibold hover:underline flex items-center gap-1">
+    <div
+      class="flex flex-col items-start justify-between gap-3 border-b border-slate-800 pb-4 sm:flex-row sm:items-center">
+      <a href="{% url 'doctor_dashboard' %}"
+        class="text-xs text-cyan-400 font-semibold hover:underline flex items-center gap-1">
         ← Back to Doctor Dashboard
       </a>
       <div class="flex items-center gap-3">
-        <a href="{% url 'inbox_thread' patient.id %}" class="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs font-bold text-cyan-300 transition hover:bg-cyan-500/20 flex items-center gap-1.5 shadow-sm">
+        <a href="{% url 'inbox_thread' patient.id %}"
+          class="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs font-bold text-cyan-300 transition hover:bg-cyan-500/20 flex items-center gap-1.5 shadow-sm">
           <span>💬 Message Patient</span>
         </a>
-        <a href="{% url 'patient_case_sheet' patient.id %}" class="rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2 text-xs font-bold text-slate-300 transition hover:border-cyan-500/30 hover:text-white">
+        <a href="{% url 'patient_case_sheet' patient.id %}"
+          class="rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2 text-xs font-bold text-slate-300 transition hover:border-cyan-500/30 hover:text-white">
           Open Case Sheet
         </a>
         <span class="text-xs font-mono text-slate-400">PATIENT ID: #P-{{ patient.id }}</span>
@@ -34,22 +38,26 @@
     </div>
 
     <!-- Patient Header Card -->
-    <div class="p-6 rounded-3xl bg-[#0a111e] border border-cyan-500/20 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+    <div
+      class="p-6 rounded-3xl bg-[#0a111e] border border-cyan-500/20 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
       <div>
         <h1 class="text-2xl font-bold">{% if patient.user %}{{ patient.user.get_full_name|default:patient.user.username }}{% else %}{{ patient.name }}{% endif %}</h1>
         <p class="text-xs text-slate-400">Age: {{ patient.age|default:"N/A" }} yrs | Email: {% if patient.user %}{{ patient.user.email }}{% else %}N/A{% endif %}</p>
       </div>
-      
+
       <div class="flex flex-col sm:flex-row items-start sm:items-center gap-3">
         <!-- HEADER WHATSAPP ACTION BUTTON -->
-        <a href="https://wa.me/{{ patient.phone }}?text=Hello%20{% if patient.user %}{{ patient.user.first_name }}{% else %}{{ patient.name }}{% endif %}%2C%20this%20is%20a%20reminder%20from%20Dr.%20Samuel%20via%20MediSense." target="_blank">
+        <a href="https://wa.me/{{ patient.phone }}?text=Hello%20{% if patient.user %}{{ patient.user.first_name }}{% else %}{{ patient.name }}{% endif %}%2C%20this%20is%20a%20reminder%20from%20Dr.%20Samuel%20via%20MediSense."
+          target="_blank">
           <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24">
-            <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.205 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.742-.981z"/>
+            <path
+              d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.205 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.742-.981z" />
           </svg>
-        
+
         </a>
 
-        <span class="px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+        <span
+          class="px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
           STATUS: ACTIVE PATIENT
         </span>
       </div>
@@ -57,44 +65,45 @@
 
     <!-- Main Content Grid -->
     <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-      
+
       <!-- Left Column: Vitals & AI Assessment -->
       <div class="md:col-span-2 space-y-6">
         <div class="p-6 rounded-3xl bg-[#0a111e] border border-slate-800 space-y-4">
           <h3 class="text-sm font-bold uppercase tracking-wider text-cyan-400">Latest Vitals & Screening</h3>
-          
-          {% if latest_vital %}
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-              <div class="p-3 bg-slate-900/80 rounded-2xl border border-slate-800">
-                <p class="text-[10px] text-slate-400 font-bold uppercase">BP</p>
-                <p class="text-sm font-bold text-cyan-400">{{ latest_vital.systolic_bp }}/{{ latest_vital.diastolic_bp }}</p>
-              </div>
-              <div class="p-3 bg-slate-900/80 rounded-2xl border border-slate-800">
-                <p class="text-[10px] text-slate-400 font-bold uppercase">Glucose</p>
-                <p class="text-sm font-bold text-emerald-400">{{ latest_vital.blood_sugar }} mg/dL</p>
-              </div>
-              <div class="p-3 bg-slate-900/80 rounded-2xl border border-slate-800">
-                <p class="text-[10px] text-slate-400 font-bold uppercase">Heart Rate</p>
-                <p class="text-sm font-bold text-rose-400">{{ latest_vital.heart_rate }} BPM</p>
-              </div>
-              <div class="p-3 bg-slate-900/80 rounded-2xl border border-slate-800">
-                <p class="text-[10px] text-slate-400 font-bold uppercase">SpO2</p>
-                <p class="text-sm font-bold text-purple-400">{{ latest_vital.spo2_level }}%</p>
-              </div>
-            </div>
 
-            {% if latest_vital.ai_assessment %}
-              <div class="p-4 rounded-2xl border bg-slate-900/60 border-slate-800 space-y-1">
-                <div class="flex justify-between items-center text-xs font-bold">
-                  <span class="text-amber-400">Vitals Screening: {{ latest_vital.ai_assessment.risk_level }}</span>
-                  <span class="text-slate-400 font-mono text-[10px]">Index: {{ latest_vital.ai_assessment.risk_score|floatformat:0 }}%</span>
-                </div>
-                <p class="text-xs font-semibold text-slate-200">{{ latest_vital.ai_assessment.predicted_condition }}</p>
-                <p class="text-[11px] text-slate-400">{{ latest_vital.ai_assessment.recommendation }}</p>
-              </div>
-            {% endif %}
+          {% if latest_vital %}
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+            <div class="p-3 bg-slate-900/80 rounded-2xl border border-slate-800">
+              <p class="text-[10px] text-slate-400 font-bold uppercase">BP</p>
+              <p class="text-sm font-bold text-cyan-400">{{ latest_vital.systolic_bp }}/{{ latest_vital.diastolic_bp }}
+              </p>
+            </div>
+            <div class="p-3 bg-slate-900/80 rounded-2xl border border-slate-800">
+              <p class="text-[10px] text-slate-400 font-bold uppercase">Glucose</p>
+              <p class="text-sm font-bold text-emerald-400">{{ latest_vital.blood_sugar }} mg/dL</p>
+            </div>
+            <div class="p-3 bg-slate-900/80 rounded-2xl border border-slate-800">
+              <p class="text-[10px] text-slate-400 font-bold uppercase">Heart Rate</p>
+              <p class="text-sm font-bold text-rose-400">{{ latest_vital.heart_rate }} BPM</p>
+            </div>
+            <div class="p-3 bg-slate-900/80 rounded-2xl border border-slate-800">
+              <p class="text-[10px] text-slate-400 font-bold uppercase">SpO2</p>
+              <p class="text-sm font-bold text-purple-400">{{ latest_vital.spo2_level }}%</p>
+            </div>
+          </div>
+
+          {% if latest_vital.ai_assessment %}
+          <div class="p-4 rounded-2xl border bg-slate-900/60 border-slate-800 space-y-1">
+            <div class="flex justify-between items-center text-xs font-bold">
+              <span class="text-amber-400">Vitals Screening: {{ latest_vital.ai_assessment.risk_level }}</span>
+              <span class="text-slate-400 font-mono text-[10px]">Index: {{ latest_vital.ai_assessment.risk_score|floatformat:0 }}%</span>
+            </div>
+            <p class="text-xs font-semibold text-slate-200">{{ latest_vital.ai_assessment.predicted_condition }}</p>
+            <p class="text-[11px] text-slate-400">{{ latest_vital.ai_assessment.recommendation }}</p>
+          </div>
+          {% endif %}
           {% else %}
-            <p class="text-xs text-slate-500">No vitals recorded for this patient yet.</p>
+          <p class="text-xs text-slate-500">No vitals recorded for this patient yet.</p>
           {% endif %}
         </div>
 
@@ -103,69 +112,76 @@
           <div class="flex items-center justify-between">
             <h3 class="text-sm font-bold uppercase tracking-wider text-cyan-400">AI Diagnostic Report Analysis</h3>
             {% if latest_report %}
-              <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
-                File: {{ latest_report.report_file.name }}
-              </span>
+            <span
+              class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
+              File: {{ latest_report.report_file.name }}
+            </span>
             {% endif %}
           </div>
 
           {% if latest_report %}
-            <p class="text-xs text-slate-300 leading-relaxed">{{ latest_report.summary }}</p>
+          <p class="text-xs text-slate-300 leading-relaxed">{{ latest_report.summary }}</p>
 
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {% for flag in latest_report.flagged_data %}
-                <div class="p-2.5 rounded-xl border {% if flag.status == 'NORMAL' %}bg-emerald-500/5 border-emerald-500/20{% elif flag.status == 'LOW' %}bg-blue-500/5 border-blue-500/20{% elif flag.status == 'ELEVATED' %}bg-amber-500/5 border-amber-500/20{% else %}bg-rose-500/5 border-rose-500/20{% endif %}">
-                  <p class="text-[10px] uppercase font-bold text-slate-400 mb-0.5 truncate" title="{{ flag.metric }}">{{ flag.metric }}</p>
-                  <p class="text-xs font-bold {% if flag.status == 'NORMAL' %}text-emerald-400{% elif flag.status == 'LOW' %}text-blue-400{% elif flag.status == 'ELEVATED' %}text-amber-400{% else %}text-rose-400{% endif %}">{{ flag.val }}</p>
-                  <div class="flex items-center justify-between mt-1">
-                    <span class="text-[9px] font-mono font-bold {% if flag.status == 'NORMAL' %}text-emerald-500{% elif flag.status == 'LOW' %}text-blue-500{% elif flag.status == 'ELEVATED' %}text-amber-500{% else %}text-rose-500{% endif %}">{{ flag.status }}</span>
-                    {% if flag.ref_range %}
-                      <span class="text-[8px] text-slate-400 font-mono truncate max-w-[80px]" title="Ref: {{ flag.ref_range }}">{{ flag.ref_range }}</span>
-                    {% endif %}
-                  </div>
-                </div>
-              {% endfor %}
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {% for flag in latest_report.flagged_data %}
+            <div
+              class="p-2.5 rounded-xl border {% if flag.status == 'NORMAL' %}bg-emerald-500/5 border-emerald-500/20{% elif flag.status == 'LOW' %}bg-blue-500/5 border-blue-500/20{% elif flag.status == 'ELEVATED' %}bg-amber-500/5 border-amber-500/20{% else %}bg-rose-500/5 border-rose-500/20{% endif %}">
+              <p class="text-[10px] uppercase font-bold text-slate-400 mb-0.5 truncate" title="{{ flag.metric }}">{{ flag.metric }}</p>
+              <p
+                class="text-xs font-bold {% if flag.status == 'NORMAL' %}text-emerald-400{% elif flag.status == 'LOW' %}text-blue-400{% elif flag.status == 'ELEVATED' %}text-amber-400{% else %}text-rose-400{% endif %}">
+                {{ flag.val }}</p>
+              <div class="flex items-center justify-between mt-1">
+                <span
+                  class="text-[9px] font-mono font-bold {% if flag.status == 'NORMAL' %}text-emerald-500{% elif flag.status == 'LOW' %}text-blue-500{% elif flag.status == 'ELEVATED' %}text-amber-500{% else %}text-rose-500{% endif %}">{{ flag.status }}</span>
+                {% if flag.ref_range %}
+                <span class="text-[8px] text-slate-400 font-mono truncate max-w-[80px]"
+                  title="Ref: {{ flag.ref_range }}">{{ flag.ref_range }}</span>
+                {% endif %}
+              </div>
             </div>
+            {% endfor %}
+          </div>
 
-            <div class="p-3 rounded-2xl border bg-[#050913] border-slate-800 flex items-center justify-between text-xs">
-              <span class="font-semibold text-rose-400">
-                ● {{ latest_report.status_flag }}
-              </span>
-              <span class="text-[10px] text-slate-500">
-                Analyzed {{ latest_report.created_at|timesince }} ago
-              </span>
-            </div>
+          <div class="p-3 rounded-2xl border bg-[#050913] border-slate-800 flex items-center justify-between text-xs">
+            <span class="font-semibold text-rose-400">
+              ● {{ latest_report.status_flag }}
+            </span>
+            <span class="text-[10px] text-slate-500">
+              Analyzed {{ latest_report.created_at|timesince }} ago
+            </span>
+          </div>
           {% else %}
-            <p class="text-xs text-slate-500">No diagnostic reports uploaded yet for this patient.</p>
+          <p class="text-xs text-slate-500">No diagnostic reports uploaded yet for this patient.</p>
           {% endif %}
         </div>
       </div>
 
       <!-- Right Column: Doctor Actions (Medication & Follow-up Forms) -->
       <div class="space-y-6">
-        
+
         <!-- PRESCRIBE MEDICATION FORM -->
         <div class="p-6 rounded-3xl bg-[#0a111e] border border-slate-800 space-y-4 shadow-xl">
           <h3 class="text-sm font-bold uppercase tracking-wider text-cyan-400">Prescribe Medication</h3>
-          
+
           <form action="{% url 'add_medication' patient.id %}" method="POST" class="space-y-3">
             {% csrf_token %}
             <div>
               <label class="block text-xs font-semibold text-slate-400 mb-1">Medicine Name</label>
-              <input type="text" name="medicine_name" required placeholder="e.g. Metformin" 
-                     class="w-full text-xs bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-cyan-400">
+              <input type="text" name="medicine_name" required placeholder="e.g. Metformin"
+                class="w-full text-xs bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-cyan-400">
             </div>
 
             <div class="grid grid-cols-2 gap-2">
               <div>
                 <label class="block text-xs font-semibold text-slate-400 mb-1">Dosage</label>
-                <input type="text" name="dosage" required placeholder="e.g. 500mg" 
-                       class="w-full text-xs bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-cyan-400">
+                <input type="text" name="dosage" required placeholder="e.g. 500mg"
+                  class="w-full text-xs bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-cyan-400">
               </div>
 
               <div>
                 <label class="block text-xs font-semibold text-slate-400 mb-1">Timing</label>
-                <select name="timing" class="w-full text-xs bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-cyan-400">
+                <select name="timing"
+                  class="w-full text-xs bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-cyan-400">
                   <option value="Morning">Morning</option>
                   <option value="Afternoon">Afternoon</option>
                   <option value="Night">Night</option>
@@ -174,18 +190,26 @@
               </div>
             </div>
 
-            <button type="submit" class="w-full py-2.5 rounded-xl text-xs font-bold bg-cyan-400 text-slate-950 hover:bg-cyan-300 transition">
+            <div>
+              <label class="block text-xs font-semibold text-slate-400 mb-1">Total Pills (Refill Cycle)</label>
+              <input type="number" name="total_quantity" min="1" max="365" value="30"
+                class="w-full text-xs bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-cyan-400">
+            </div>
+
+            <button type="submit"
+              class="w-full py-2.5 rounded-xl text-xs font-bold bg-cyan-400 text-slate-950 hover:bg-cyan-300 transition">
               Add to Patient's Pill List ➔
             </button>
           </form>
 
           <!-- WHATSAPP DIRECT BUTTON BELOW FORM -->
           <div class="pt-2 border-t border-slate-800/80">
-            <a href="https://wa.me/91{{ patient.phone|default:'9876543210' }}?text=Hello%20{% if patient.user %}{{ patient.user.first_name|default:patient.user.username }}{% else %}{{ patient.name }}{% endif %},%20Dr.%20{{ request.user.last_name|default:request.user.username }}%20has%20reminded%20you%20to%20take%20your%20daily%20dosage.%20Please%20check%20your%20MediSense%20dashboard%20to%20see%20your%20medications%20and%20update%20your%20progress." 
-               target="_blank" 
-               class="flex items-center justify-center gap-2 w-full py-2.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-all shadow-md shadow-emerald-500/10">
+            <a href="https://wa.me/91{{ patient.phone|default:'9876543210' }}?text=Hello%20{% if patient.user %}{{ patient.user.first_name|default:patient.user.username }}{% else %}{{ patient.name }}{% endif %},%20Dr.%20{{ request.user.last_name|default:request.user.username }}%20has%20reminded%20you%20to%20take%20your%20daily%20dosage.%20Please%20check%20your%20MediSense%20dashboard%20to%20see%20your%20medications%20and%20update%20your%20progress."
+              target="_blank"
+              class="flex items-center justify-center gap-2 w-full py-2.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-all shadow-md shadow-emerald-500/10">
               <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24">
-                <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.205 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.742-.981z"/>
+                <path
+                  d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.205 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.742-.981z" />
               </svg>
               <span>Notify via WhatsApp</span>
             </a>
@@ -200,29 +224,41 @@
           </div>
 
           {% if medications %}
-            <div class="space-y-2 max-h-56 overflow-y-auto pr-1">
-              {% for med in medications %}
-                <div class="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between text-xs">
-                  <div>
-                    <p class="font-bold text-slate-200">{{ med.medicine_name }}</p>
-                    <p class="text-[10px] text-slate-400">{{ med.dosage }} • <span class="text-cyan-400">{{ med.timing }}</span></p>
-                  </div>
-                  <div>
-                    {% if med.is_taken_today and med.last_taken_date == today %}
-                      <span class="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                        ✓ Taken
-                      </span>
-                    {% else %}
-                      <span class="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/30">
-                        ⏳ Pending
-                      </span>
-                    {% endif %}
-                  </div>
-                </div>
-              {% endfor %}
+          <div class="space-y-2 max-h-56 overflow-y-auto pr-1">
+            {% for med in medications %}
+            <div
+              class="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between text-xs">
+              <div>
+                <p class="font-bold text-slate-200">{{ med.medicine_name }}</p>
+                <p class="text-[10px] text-slate-400">{{ med.dosage }} • <span class="text-cyan-400">{{ med.timing }}</span></p>
+              </div>
+              <div class="flex items-center gap-2">
+                {% if med.is_taken_today and med.last_taken_date == today %}
+                <span
+                  class="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                  ✓ Taken
+                </span>
+                {% else %}
+                <span
+                  class="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/30">
+                  ⏳ Pending
+                </span>
+                {% endif %}
+                <form action="{% url 'delete_medication' patient.id med.id %}" method="POST"
+                      onsubmit="return confirm('Remove {{ med.medicine_name }} from prescriptions?');">
+                  {% csrf_token %}
+                  <button type="submit"
+                          class="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-rose-500/10 text-rose-400 border border-rose-500/30 hover:bg-rose-500 hover:text-white transition cursor-pointer"
+                          title="Delete prescribed medicine">
+                    Delete
+                  </button>
+                </form>
+              </div>
             </div>
+            {% endfor %}
+          </div>
           {% else %}
-            <p class="text-xs text-slate-500 italic">No prescriptions recorded yet.</p>
+          <p class="text-xs text-slate-500 italic">No prescriptions recorded yet.</p>
           {% endif %}
         </div>
 

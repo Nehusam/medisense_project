@@ -132,3 +132,85 @@ class DashboardWorkflowTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(list(response.context['users']), [unassigned_user])
+
+    def test_admin_deleted_user_stays_hidden_on_refresh(self):
+        admin_user = User.objects.create_superuser(
+            username='delete_admin',
+            password='Password123!',
+            email='delete-admin@example.com',
+        )
+        self.client.force_login(admin_user)
+
+        delete_response = self.client.post(f'/delete-user/{self.patient_user.id}/')
+        self.assertEqual(delete_response.status_code, 200)
+
+        self.patient_user.refresh_from_db()
+        self.assertFalse(self.patient_user.is_active)
+
+        refresh_response = self.client.get('/admin-dashboard/')
+        self.assertEqual(refresh_response.status_code, 200)
+        self.assertNotIn(self.patient_user, list(refresh_response.context['users']))
+        self.assertNotContains(refresh_response, f'@{self.patient_user.username}')
+        self.assertEqual(refresh_response.context['total_users'], 2)
+
+    def test_admin_htmx_delete_returns_oob_stat_updates(self):
+        admin_user = User.objects.create_superuser(
+            username='oob_admin',
+            password='Password123!',
+            email='oob-admin@example.com',
+        )
+        self.client.force_login(admin_user)
+
+        resp = self.client.post(
+            f'/delete-user/{self.patient_user.id}/',
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'id="stat-total-users"')
+        self.assertContains(resp, 'hx-swap-oob="true"')
+
+    def test_admin_can_assign_doctor_and_search_users(self):
+        admin_user = User.objects.create_superuser(
+            username='assign_admin',
+            password='Password123!',
+            email='assign-admin@example.com',
+        )
+        unassigned_user = User.objects.create_user(
+            username='needs_doc',
+            email='needsdoc@example.com',
+            password='Password123!',
+        )
+        unassigned_patient = Patient.objects.create(
+            user=unassigned_user,
+            name='Needs Doc',
+            age=40,
+            phone='919800000001',
+        )
+
+        # Non-staff cannot assign doctor
+        self.client.force_login(unassigned_user)
+        forbid = self.client.post(
+            f'/admin-dashboard/assign-doctor/{unassigned_patient.id}/',
+            {'doctor_id': self.doctor.id},
+        )
+        self.assertEqual(forbid.status_code, 403)
+
+        # Admin searches for user via HTMX
+        self.client.force_login(admin_user)
+        search_resp = self.client.get(
+            '/admin-dashboard/',
+            {'q': 'needs_doc'},
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(search_resp.status_code, 200)
+        self.assertContains(search_resp, '@needs_doc')
+        self.assertNotContains(search_resp, '@dashboard_doctor')
+
+        # Admin assigns doctor
+        assign_resp = self.client.post(
+            f'/admin-dashboard/assign-doctor/{unassigned_patient.id}/',
+            {'doctor_id': self.doctor.id},
+        )
+        self.assertRedirects(assign_resp, '/admin-dashboard/')
+        unassigned_patient.refresh_from_db()
+        self.assertEqual(unassigned_patient.doctor, self.doctor)

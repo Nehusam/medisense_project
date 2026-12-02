@@ -96,18 +96,56 @@ class AIRiskAssessment(models.Model):
         return f"{self.vital.patient.name} - {self.risk_level} ({self.risk_score})"
 
 class Medication(models.Model):
+    PHARMACY_STATUS_CHOICES = [
+        ('IN_STOCK', 'In Stock'),
+        ('DUE_FOR_REFILL', 'Due for Refill'),
+        ('REFILL_REQUESTED', 'Refill Requested'),
+        ('VERIFIED_DISPENSED', 'Verified & Dispensed'),
+        ('OVERDUE', 'Refill Overdue'),
+    ]
+
     patient = models.ForeignKey('Patient', on_delete=models.CASCADE, related_name='medications')
     prescribed_by = models.ForeignKey(DoctorProfile, on_delete=models.SET_NULL, null=True, blank=True)
     medicine_name = models.CharField(max_length=100)
     dosage = models.CharField(max_length=50)
     timing = models.CharField(max_length=50)
     is_taken_today = models.BooleanField(default=False)
+    total_quantity = models.PositiveIntegerField(default=30)
+    remaining_pills = models.PositiveIntegerField(default=30)
+    refill_due_date = models.DateField(null=True, blank=True)
+    last_refilled_date = models.DateField(null=True, blank=True)
+    pharmacy_status = models.CharField(
+        max_length=25,
+        choices=PHARMACY_STATUS_CHOICES,
+        default='IN_STOCK',
+    )
     last_taken_date = models.DateField(null=True, blank=True) 
     created_at = models.DateTimeField(auto_now_add=True)
 
     @property
     def is_taken_for_today(self):
         return bool(self.is_taken_today and self.last_taken_date == timezone.now().date())
+
+    @property
+    def refill_latency_days(self):
+        """Days elapsed past refill_due_date if the refill has not been dispensed."""
+        if not self.refill_due_date:
+            return 0
+        today = timezone.now().date()
+        if today > self.refill_due_date and self.pharmacy_status in {'DUE_FOR_REFILL', 'REFILL_REQUESTED', 'OVERDUE'}:
+            return (today - self.refill_due_date).days
+        return 0
+
+    def refresh_refill_status(self, today=None):
+        """Synchronize pharmacy_status with remaining_pills and refill_due_date."""
+        today = today or timezone.now().date()
+        if self.refill_due_date and today > self.refill_due_date and self.pharmacy_status != 'VERIFIED_DISPENSED':
+            self.pharmacy_status = 'OVERDUE'
+        elif self.remaining_pills <= 5 or (self.refill_due_date and (self.refill_due_date - today).days <= 3):
+            if self.pharmacy_status not in {'REFILL_REQUESTED', 'OVERDUE'}:
+                self.pharmacy_status = 'DUE_FOR_REFILL'
+        elif self.pharmacy_status not in {'REFILL_REQUESTED', 'VERIFIED_DISPENSED'}:
+            self.pharmacy_status = 'IN_STOCK'
 
     def __str__(self):
         username = self.patient.user.username if (self.patient and self.patient.user) else getattr(self.patient, 'name', 'Unknown')

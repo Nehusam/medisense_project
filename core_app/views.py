@@ -1,6 +1,7 @@
 import re
 import json
 import os
+from datetime import timedelta
 from django.shortcuts import render, get_object_or_404, redirect
 from django.http import HttpResponse, Http404, HttpResponseForbidden
 from django.core.exceptions import ValidationError
@@ -269,29 +270,81 @@ def admin_dashboard(request):
 
     role = request.GET.get('role', 'all')
     show_unassigned = request.GET.get('filter') == 'unassigned'
+    search_query = request.GET.get('q', '').strip()
+
+    today_date = timezone.now().date()
+    pharmacy_medications = list(
+        Medication.objects.filter(Q(patient__user__isnull=True) | Q(patient__user__is_active=True))
+        .select_related('patient', 'patient__user', 'prescribed_by__user')
+        .order_by('refill_due_date', '-created_at')
+    )
+    for med in pharmacy_medications:
+        old_status = med.pharmacy_status
+        med.refresh_refill_status(today=today_date)
+        if med.pharmacy_status != old_status:
+            med.save(update_fields=['pharmacy_status'])
+
+    pending_refills_count = sum(
+        1 for med in pharmacy_medications
+        if med.pharmacy_status in {'DUE_FOR_REFILL', 'REFILL_REQUESTED', 'OVERDUE'}
+    )
     
     if show_unassigned:  
         users = User.objects.filter(
+            is_active=True,
+            is_superuser=False,
+            is_staff=False,
             patient_profile__isnull=False,
             patient_profile__doctor__isnull=True,
         ).order_by('-date_joined')
     else:
-        users = User.objects.all().order_by('-date_joined')
+        users = User.objects.filter(is_active=True).order_by('-date_joined')
         if role == 'doctor':
             users = users.filter(doctor_profile__isnull=False)
         elif role == 'patient':
-            users = users.filter(patient_profile__isnull=False)
+            users = users.filter(
+                patient_profile__isnull=False,
+                is_superuser=False,
+                is_staff=False,
+            )
 
-    unassigned_patients_count = Patient.objects.filter(doctor__isnull=True).count()
+    unassigned_patients_count = Patient.objects.filter(
+        doctor__isnull=True,
+        user__is_active=True,
+        user__is_superuser=False,
+        user__is_staff=False,
+    ).count()
+
+    if search_query:
+        users = users.filter(
+            Q(username__icontains=search_query)
+            | Q(email__icontains=search_query)
+            | Q(first_name__icontains=search_query)
+            | Q(last_name__icontains=search_query)
+        )
+
+    doctors_list = DoctorProfile.objects.select_related('user').filter(user__is_active=True).order_by('user__username')
+    refill_status_counts = {
+        'in_stock': sum(1 for m in pharmacy_medications if m.pharmacy_status == 'IN_STOCK'),
+        'due_or_requested': sum(1 for m in pharmacy_medications if m.pharmacy_status in {'DUE_FOR_REFILL', 'REFILL_REQUESTED'}),
+        'overdue': sum(1 for m in pharmacy_medications if m.pharmacy_status == 'OVERDUE'),
+        'verified': sum(1 for m in pharmacy_medications if m.pharmacy_status == 'VERIFIED_DISPENSED'),
+    }
 
     context = {
         'users': users,
-        'total_users': User.objects.count(),
+        'total_users': User.objects.filter(is_active=True).count(),
         'active_doctors': User.objects.filter(doctor_profile__user__is_active=True).count(),
-        'active_patients': User.objects.filter(patient_profile__user__is_active=True).count(),
+        'active_patients': User.objects.filter(patient_profile__user__is_active=True, is_superuser=False, is_staff=False).count(),
         'unassigned_patients_count': unassigned_patients_count,
         'show_unassigned': show_unassigned,
         'selected_role': role,
+        'pharmacy_medications': pharmacy_medications,
+        'pending_refills_count': pending_refills_count,
+        'search_query': search_query,
+        'doctors_list': doctors_list,
+        'active_prescriptions_count': len(pharmacy_medications),
+        'refill_status_counts_json': json.dumps(refill_status_counts),
     }
 
     if request.headers.get('HX-Request'):
@@ -313,9 +366,43 @@ def delete_user(request, user_id):
         user_to_delete.is_active = False
         user_to_delete.save()
 
+        if request.headers.get('HX-Request'):
+            total_users = User.objects.filter(is_active=True).count()
+            active_doctors = User.objects.filter(doctor_profile__user__is_active=True).count()
+            active_patients = User.objects.filter(
+                patient_profile__user__is_active=True,
+                is_superuser=False,
+                is_staff=False,
+            ).count()
+            oob_html = (
+                f'<p id="stat-total-users" hx-swap-oob="true" class="text-2xl font-bold text-white mt-1">{total_users}</p>'
+                f'<p id="stat-active-doctors" hx-swap-oob="true" class="text-2xl font-bold text-sky-400 mt-1">{active_doctors}</p>'
+                f'<p id="stat-active-patients" hx-swap-oob="true" class="text-2xl font-bold text-emerald-400 mt-1">{active_patients}</p>'
+            )
+            return HttpResponse(oob_html, status=200)
+
         return HttpResponse("", status=200)
 
     return HttpResponse(status=400)
+
+
+@login_required
+@require_POST
+def assign_patient_doctor_view(request, patient_id):
+    if not request.user.is_staff and not request.user.is_superuser:
+        return HttpResponseForbidden()
+
+    patient = get_object_or_404(Patient, id=patient_id)
+    doctor_id = request.POST.get('doctor_id')
+    if not doctor_id:
+        messages.error(request, "Please select a doctor to assign.")
+        return redirect('admin_dashboard')
+
+    doctor = get_object_or_404(DoctorProfile, id=doctor_id, user__is_active=True)
+    patient.doctor = doctor
+    patient.save(update_fields=['doctor'])
+    messages.success(request, f"Assigned {patient.name} to Dr. {doctor.user.get_full_name() or doctor.user.username}.")
+    return redirect('admin_dashboard')
 
 @login_required
 @never_cache
@@ -900,11 +987,21 @@ def add_medication_view(request, patient_id):
     med_name = request.POST.get('medicine_name', '').strip()
     dosage = request.POST.get('dosage', '').strip()
     timing = request.POST.get('timing', 'Morning')
+    try:
+        total_quantity = max(int(request.POST.get('total_quantity', 30)), 1)
+    except (TypeError, ValueError):
+        total_quantity = 30
+    today = timezone.now().date()
 
     if med_name and dosage:
         Medication.objects.create(
             patient=patient,
             prescribed_by=request.user.doctor_profile,
+            total_quantity=total_quantity,
+            remaining_pills=total_quantity,
+            last_refilled_date=today,
+            refill_due_date=today + timedelta(days=total_quantity),
+            pharmacy_status='IN_STOCK',
             medicine_name=med_name,
             dosage=dosage,
             timing=timing
@@ -912,6 +1009,17 @@ def add_medication_view(request, patient_id):
         messages.success(request, f"Prescription added for {patient.name}!")
     else:
         messages.error(request, "Please fill in all medication details.")
+    return redirect('patient_detail', patient_id=patient_id)
+
+
+@login_required
+@require_POST
+def delete_medication_view(request, patient_id, med_id):
+    patient = _get_doctor_patient_or_404(request, patient_id)
+    medication = get_object_or_404(Medication, id=med_id, patient=patient)
+    med_name = medication.medicine_name
+    medication.delete()
+    messages.success(request, f"Removed {med_name} from {patient.name}'s prescriptions.")
     return redirect('patient_detail', patient_id=patient_id)
 
 
@@ -931,11 +1039,46 @@ def toggle_medication_view(request, med_id):
 
     # Mark as taken today
     medication.is_taken_today = True
+    if medication.remaining_pills > 0:
+        medication.remaining_pills -= 1
+    medication.refresh_refill_status(today=today)
     medication.last_taken_date = today
     medication.save()
 
     messages.success(request, f"✓ Marked {medication.medicine_name} as taken for today!")
-    return redirect('patient_dashboard')    
+    return redirect('patient_dashboard')
+
+
+@login_required
+@require_POST
+def request_refill_view(request, med_id):
+    medication = get_object_or_404(Medication, id=med_id)
+    if not hasattr(request.user, 'patient_profile') or medication.patient != request.user.patient_profile:
+        raise Http404
+
+    medication.pharmacy_status = 'REFILL_REQUESTED'
+    medication.save(update_fields=['pharmacy_status'])
+    messages.success(request, f"Refill requested for {medication.medicine_name}. Pharmacy verification is pending.")
+    return redirect('patient_dashboard')
+
+
+@login_required
+@require_POST
+def verify_pharmacy_refill_view(request, med_id):
+    if not request.user.is_staff and not request.user.is_superuser:
+        return HttpResponseForbidden()
+
+    medication = get_object_or_404(Medication, id=med_id)
+    today = timezone.now().date()
+    medication.remaining_pills = medication.total_quantity
+    medication.last_refilled_date = today
+    medication.refill_due_date = today + timedelta(days=medication.total_quantity)
+    medication.pharmacy_status = 'VERIFIED_DISPENSED'
+    medication.save()
+
+    messages.success(request, f"Verified refill pickup for {medication.patient.name} ({medication.medicine_name}).")
+    return redirect('admin_dashboard')
+
 
 @login_required
 @require_POST
