@@ -313,6 +313,29 @@
       <div class="p-6 rounded-3xl border transition-colors flex flex-col justify-between"
            :class="theme === 'dark' ? 'bg-[#0a111e]/90 border-slate-800' : 'bg-white border-slate-200'">
         <div>
+          <div id="voice-dose-checkin" class="mb-4 rounded-2xl border border-violet-500/30 bg-violet-500/5 p-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p class="text-xs font-bold text-violet-300">Voice dose check-in</p>
+                <p class="mt-1 text-[10px] text-slate-400">Say “I took my morning dose of [medicine]”. Review it before saving. Speech recognition availability and audio handling depend on your browser.</p>
+              </div>
+              <button id="start-voice-dose" type="button" class="rounded-xl bg-violet-500 px-3 py-2 text-[10px] font-bold text-white hover:bg-violet-400">
+                Start voice check-in
+              </button>
+            </div>
+            <p id="voice-dose-status" class="mt-2 text-[10px] text-slate-400" aria-live="polite">Voice check-in is optional; dashboard dose buttons remain available.</p>
+            <div id="voice-dose-review" class="mt-2 hidden rounded-xl border border-slate-700 bg-slate-900/70 p-3">
+              <p id="voice-dose-review-text" class="text-xs font-semibold text-slate-100"></p>
+              <div class="mt-2 flex gap-2">
+                <button id="confirm-voice-dose" type="button" class="rounded-lg bg-emerald-500 px-3 py-1.5 text-[10px] font-bold text-slate-950">Confirm and log dose</button>
+                <button id="cancel-voice-dose" type="button" class="rounded-lg border border-slate-600 px-3 py-1.5 text-[10px] text-slate-200">Cancel</button>
+              </div>
+            </div>
+            <form id="voice-dose-submit" method="post" class="hidden">
+              {% csrf_token %}
+              <input type="hidden" name="dose_slot" id="voice-dose-slot">
+            </form>
+          </div>
           <div class="flex items-center justify-between border-b pb-3 mb-4"
                :class="theme === 'dark' ? 'border-slate-800' : 'border-slate-200'">
             <h3 class="text-sm font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
@@ -357,6 +380,7 @@
                     </form>
                   {% endif %}
                   {% for dose in med.dose_statuses %}
+                    <span class="dose-voice-option hidden" data-medication-name="{{ med.medicine_name }}" data-dose-slot="{{ dose.value }}" data-dose-label="{{ dose.label }}" data-dose-taken="{{ dose.taken|yesno:'true,false' }}" data-dose-url="{% url 'log_medication_dose' med.id %}"></span>
                     {% if dose.taken %}
                       <span class="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" title="This dose is logged for today.">
                         {{ dose.label }} Taken Today
@@ -802,7 +826,7 @@ document.addEventListener("DOMContentLoaded", function() {
     function checkPendingPills() {
     const takePillButtons = document.querySelectorAll('button, a');
     takePillButtons.forEach(btn => {
-        if (btn.innerText.trim().toLowerCase() === 'take pill') {
+        if (btn.innerText.trim().toLowerCase().startsWith('take pill')) {
             const card = btn.closest('div');
             const medName = card ? card.querySelector('h4, h3, div, p').innerText.split('\n')[0] : 'Medicine';
             triggerPillReminder(medName, 'Prescribed Dose');
@@ -815,6 +839,108 @@ setTimeout(checkPendingPills, 1500);
 setTimeout(checkPendingPills, 1500);
 
     setTimeout(checkPendingPills, 1500);
+});
+
+document.addEventListener("DOMContentLoaded", function() {
+    const startButton = document.getElementById('start-voice-dose');
+    const status = document.getElementById('voice-dose-status');
+    const review = document.getElementById('voice-dose-review');
+    const reviewText = document.getElementById('voice-dose-review-text');
+    const confirmButton = document.getElementById('confirm-voice-dose');
+    const cancelButton = document.getElementById('cancel-voice-dose');
+    const submitForm = document.getElementById('voice-dose-submit');
+    const slotInput = document.getElementById('voice-dose-slot');
+    if (!startButton || !status) return;
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+        startButton.disabled = true;
+        startButton.classList.add('opacity-50', 'cursor-not-allowed');
+        status.textContent = 'Voice recognition is not supported by this browser. Use the dose buttons below.';
+        return;
+    }
+
+    let pendingDose = null;
+    const normalize = value => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+    function parseDosePhrase(transcript) {
+        const phrase = normalize(transcript);
+        if (!/\b(i took|i have taken|ive taken|took|taken|i had|had|i consumed|consumed)\b/.test(phrase)) {
+            return { error: 'Say that you took the dose, then name its time and medicine.' };
+        }
+        const slots = [
+            { words: ['morning'], value: 'MORNING' },
+            { words: ['afternoon'], value: 'AFTERNOON' },
+            { words: ['evening', 'night'], value: 'EVENING' },
+            { words: ['fixed time'], value: 'FIXED_TIME' },
+        ];
+        const slot = slots.find(item => item.words.some(word => phrase.includes(word)));
+        if (!slot) return { error: 'I could not identify the dose time. Say morning, afternoon, evening, or night.' };
+
+        const matches = Array.from(document.querySelectorAll('.dose-voice-option'))
+            .filter(option => option.dataset.doseSlot === slot.value &&
+                phrase.includes(normalize(option.dataset.medicationName)));
+        if (!matches.length) return { error: 'I could not match that medicine and dose time to an active prescription.' };
+        const longestName = Math.max(...matches.map(option => normalize(option.dataset.medicationName).length));
+        const bestMatches = matches.filter(option => normalize(option.dataset.medicationName).length === longestName);
+        if (bestMatches.length !== 1) return { error: 'That could match more than one prescription. Please use the dashboard dose buttons.' };
+
+        const option = bestMatches[0];
+        if (option.dataset.doseTaken === 'true') {
+            return { error: `${option.dataset.medicationName}, ${option.dataset.doseLabel}, is already recorded for today.` };
+        }
+        return { option };
+    }
+
+    startButton.addEventListener('click', function() {
+        review.classList.add('hidden');
+        pendingDose = null;
+        const recognition = new SpeechRecognition();
+        recognition.lang = 'en-IN';
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+        status.textContent = 'Listening… Say “I took my evening dose of [medicine]”.';
+        startButton.disabled = true;
+        recognition.onresult = function(event) {
+            const transcript = event.results[0][0].transcript;
+            const result = parseDosePhrase(transcript);
+            if (result.error) {
+                status.textContent = `Heard “${transcript}”. ${result.error}`;
+                return;
+            }
+            pendingDose = result.option;
+            reviewText.textContent = `I heard: ${transcript}. Log ${pendingDose.dataset.doseLabel} dose of ${pendingDose.dataset.medicationName}?`;
+            review.classList.remove('hidden');
+            status.textContent = 'Review the recognized dose. Nothing is logged until you confirm.';
+        };
+        recognition.onerror = function(event) {
+            const details = event.error === 'not-allowed'
+                ? 'Allow microphone access in your browser to use voice check-in.'
+                : 'I could not hear that clearly. Try again or use the dose buttons.';
+            status.textContent = details;
+        };
+        recognition.onend = function() {
+            startButton.disabled = false;
+        };
+        try {
+            recognition.start();
+        } catch (error) {
+            startButton.disabled = false;
+            status.textContent = 'Could not start the microphone. Check browser microphone permission and try again.';
+        }
+    });
+
+    confirmButton.addEventListener('click', function() {
+        if (!pendingDose) return;
+        submitForm.action = pendingDose.dataset.doseUrl;
+        slotInput.value = pendingDose.dataset.doseSlot;
+        submitForm.submit();
+    });
+    cancelButton.addEventListener('click', function() {
+        pendingDose = null;
+        review.classList.add('hidden');
+        status.textContent = 'Voice check-in cancelled. No dose was logged.';
+    });
 });
 
 </script>
