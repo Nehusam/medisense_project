@@ -1,10 +1,15 @@
+from datetime import time, timedelta
+
 from django.contrib.auth.models import User
 from django.test import TestCase
+from django.utils import timezone
 
 from core_app.models import (
     AIRiskAssessment,
+    Appointment,
     DiagnosticReport,
     DoctorProfile,
+    Medication,
     Patient,
     PatientVital,
 )
@@ -52,6 +57,13 @@ class DashboardWorkflowTests(TestCase):
         )
 
     def test_doctor_dashboard_uses_real_metrics_and_search_results(self):
+        Medication.objects.create(
+            patient=self.patient,
+            prescribed_by=self.doctor,
+            medicine_name='Test medication',
+            dosage='1 tablet',
+            timing='Morning',
+        )
         self.client.force_login(self.doctor_user)
 
         response = self.client.get('/doctor/', {'q': 'Pat'})
@@ -62,6 +74,11 @@ class DashboardWorkflowTests(TestCase):
         self.assertEqual(response.context['report_count'], 1)
         self.assertContains(response, 'HIGH')
         self.assertContains(response, 'Pat Patient')
+        patient_row = response.context['patients'][0]
+        self.assertEqual(patient_row.adherence_risk_level, 'HIGH')
+        self.assertGreaterEqual(patient_row.adherence_risk_score, 80)
+        self.assertContains(response, 'Dose adherence 0%')
+        self.assertContains(response, 'missed streak 30 day(s)')
 
     def test_doctor_search_returns_only_roster_rows_for_htmx(self):
         self.client.force_login(self.doctor_user)
@@ -76,6 +93,65 @@ class DashboardWorkflowTests(TestCase):
         self.assertContains(response, '<tr', html=False)
         self.assertNotContains(response, '<html')
         self.assertContains(response, 'Pat Patient')
+
+    def test_doctor_follow_up_queue_includes_vitals_refill_and_upcoming_visit(self):
+        today = timezone.localdate()
+        Medication.objects.create(
+            patient=self.patient,
+            prescribed_by=self.doctor,
+            medicine_name='Example medicine',
+            dosage='1 tablet',
+            timing='Morning',
+            refill_due_date=today - timedelta(days=3),
+            pharmacy_status='OVERDUE',
+        )
+        Appointment.objects.create(
+            doctor=self.doctor,
+            patient=self.patient,
+            scheduled_date=today + timedelta(days=2),
+            scheduled_time=time(10, 30),
+            appointment_type='ROUTINE',
+            status='SCHEDULED',
+        )
+        self.client.force_login(self.doctor_user)
+
+        response = self.client.get('/doctor/')
+
+        self.assertEqual(response.status_code, 200)
+        queue = response.context['follow_up_queue']
+        self.assertEqual(
+            [item['kind'] for item in queue],
+            ['vital', 'refill', 'appointment'],
+        )
+        self.assertContains(response, 'Doctor Follow-up Queue')
+        self.assertContains(response, 'High vitals screening')
+        self.assertContains(response, 'Overdue medication refill')
+        self.assertContains(response, 'Upcoming appointment')
+
+    def test_doctor_follow_up_queue_excludes_cancelled_and_distant_appointments(self):
+        today = timezone.localdate()
+        Appointment.objects.create(
+            doctor=self.doctor,
+            patient=self.patient,
+            scheduled_date=today + timedelta(days=2),
+            scheduled_time=time(10, 30),
+            status='CANCELLED',
+        )
+        Appointment.objects.create(
+            doctor=self.doctor,
+            patient=self.patient,
+            scheduled_date=today + timedelta(days=8),
+            scheduled_time=time(10, 30),
+            status='SCHEDULED',
+        )
+        self.client.force_login(self.doctor_user)
+
+        response = self.client.get('/doctor/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(
+            any(item['kind'] == 'appointment' for item in response.context['follow_up_queue'])
+        )
 
     def test_patient_modal_renders_for_assigned_doctor(self):
         self.client.force_login(self.doctor_user)

@@ -68,6 +68,54 @@
 
       <!-- Left Column: Vitals & AI Assessment -->
       <div class="md:col-span-2 space-y-6">
+        <section class="p-6 rounded-3xl bg-[#0a111e] border border-violet-500/20 space-y-4">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <h3 class="text-sm font-bold uppercase tracking-wider text-violet-300">Behavioral Features</h3>
+              <p class="text-[11px] text-slate-500 mt-1">A rule-based adherence estimate from recent medication logs and vital readings.</p>
+            </div>
+            <span class="text-[10px] text-slate-500">30-day adherence window</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <div class="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+              <p class="text-[10px] text-slate-400 uppercase font-bold">Dose Adherence</p>
+              <p class="text-lg font-bold text-cyan-300">{{ behavioral_features.dose_adherence_rate|floatformat:0 }}%</p>
+            </div>
+            <div class="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+              <p class="text-[10px] text-slate-400 uppercase font-bold">Missed Streak</p>
+              <p class="text-lg font-bold text-amber-300">{{ behavioral_features.missed_streak }} day(s)</p>
+            </div>
+            <div class="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+              <p class="text-[10px] text-slate-400 uppercase font-bold">Refill Overdue</p>
+              <p class="text-lg font-bold text-rose-300">{{ behavioral_features.refill_latency_days }} day(s)</p>
+            </div>
+            <div class="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+              <p class="text-[10px] text-slate-400 uppercase font-bold">Cancelled Appointments</p>
+              <p class="text-lg font-bold text-slate-100">{{ behavioral_features.cancelled_appointments }}</p>
+            </div>
+            <div class="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+              <p class="text-[10px] text-slate-400 uppercase font-bold">Vital Deviation</p>
+              <p class="text-lg font-bold text-violet-300">{{ behavioral_features.vital_deviation_score|floatformat:2 }}</p>
+              <p class="text-[9px] text-slate-500">normalized 0–1</p>
+            </div>
+            <div class="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+              <p class="text-[10px] text-slate-400 uppercase font-bold">Age</p>
+              <p class="text-lg font-bold text-slate-100">{{ behavioral_features.age }}</p>
+            </div>
+          </div>
+          <div class="p-4 rounded-2xl bg-violet-950/40 border border-violet-400/30 flex items-center justify-between gap-4">
+            <div>
+              <p class="text-[10px] text-violet-200 uppercase font-bold tracking-wider">Adherence Risk Estimate</p>
+              <p class="text-[10px] text-slate-400 mt-1">Heuristic only; not clinically validated and not a probability.</p>
+            </div>
+            <div class="text-right">
+              <p class="text-2xl font-extrabold text-violet-200">{{ behavioral_features.adherence_risk_score }}%</p>
+              <p class="text-[10px] font-bold uppercase tracking-wider {% if behavioral_features.adherence_risk_level == 'HIGH' %}text-rose-300{% elif behavioral_features.adherence_risk_level == 'MODERATE' %}text-amber-300{% else %}text-emerald-300{% endif %}">{{ behavioral_features.adherence_risk_level }} RISK</p>
+            </div>
+          </div>
+          <p class="text-[10px] text-slate-500">Adherence is estimated from prescribed time slots and daily log entries; days without a log count as missed.</p>
+        </section>
+
         <div class="p-6 rounded-3xl bg-[#0a111e] border border-slate-800 space-y-4">
           <h3 class="text-sm font-bold uppercase tracking-wider text-cyan-400">Latest Vitals & Screening</h3>
 
@@ -184,9 +232,28 @@
                   class="w-full text-xs bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-cyan-400">
                   <option value="Morning">Morning</option>
                   <option value="Afternoon">Afternoon</option>
+                  <option value="Evening">Evening</option>
                   <option value="Night">Night</option>
-                  <option value="Twice Daily">Twice Daily</option>
+                  <option value="Morning and Evening">Morning and Evening</option>
                 </select>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-xs font-semibold text-slate-400 mb-1">Dose schedule</label>
+                <select name="dose_schedule_type"
+                  class="w-full text-xs bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-cyan-400">
+                  <option value="NOT_SPECIFIED">Not specified</option>
+                  <option value="BEFORE_MEAL">Before meal</option>
+                  <option value="AFTER_MEAL">After meal</option>
+                  <option value="FIXED_TIME">Fixed time</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-400 mb-1">Fixed time (if selected)</label>
+                <input type="time" name="scheduled_time"
+                  class="w-full text-xs bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-cyan-400">
               </div>
             </div>
 
@@ -230,7 +297,17 @@
               class="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between text-xs">
               <div>
                 <p class="font-bold text-slate-200">{{ med.medicine_name }}</p>
-                <p class="text-[10px] text-slate-400">{{ med.dosage }} • <span class="text-cyan-400">{{ med.timing }}</span></p>
+                <p class="text-[10px] text-slate-400">{{ med.dosage }} • <span class="text-cyan-400">{{ med.timing }}</span>
+                  {% if med.dose_schedule_type != 'NOT_SPECIFIED' %}• {{ med.get_dose_schedule_type_display }}{% endif %}
+                  {% if med.dose_schedule_type == 'FIXED_TIME' and med.scheduled_time %} at {{ med.scheduled_time|time:"H:i" }}{% endif %}
+                </p>
+                <p class="mt-1 flex flex-wrap gap-1 text-[9px] text-slate-500">
+                  {% for dose in med.dose_statuses %}
+                    <span class="rounded-md px-1.5 py-0.5 {% if dose.taken %}bg-emerald-500/10 text-emerald-300{% else %}bg-amber-500/10 text-amber-300{% endif %}">{{ dose.label }}: {% if dose.taken %}taken{% else %}pending{% endif %}</span>
+                  {% empty %}
+                    <span>Dose schedule not configured</span>
+                  {% endfor %}
+                </p>
               </div>
               <div class="flex items-center gap-2">
                 {% if med.is_taken_today and med.last_taken_date == today %}
@@ -265,6 +342,35 @@
       </div>
 
     </div>
+
+    <section id="patient-health-timeline" class="p-6 rounded-3xl bg-[#0a111e] border border-slate-800 space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 border-b border-slate-800 pb-4">
+        <div>
+          <h2 class="text-sm font-bold uppercase tracking-wider text-cyan-400">Patient Health Timeline</h2>
+          <p class="mt-1 text-[11px] text-slate-500">Recent recorded vitals, medication activity, appointments, reports, and clinical notes.</p>
+        </div>
+        <span class="text-[10px] text-slate-500">Latest {{ patient_timeline|length }} events</span>
+      </div>
+
+      {% if patient_timeline %}
+      <ol class="space-y-0">
+        {% for event in patient_timeline %}
+        <li class="relative border-l border-slate-700 pl-5 pb-5 last:pb-0">
+          <span class="absolute -left-[5px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-[#0a111e] {% if event.type == 'vital' %}bg-violet-400{% elif event.type == 'dose_log' or event.type == 'medication_log' or event.type == 'prescription' or event.type == 'refill' %}bg-cyan-400{% elif event.type == 'appointment' or event.type == 'symptom' %}bg-amber-400{% elif event.type == 'report' %}bg-rose-400{% else %}bg-emerald-400{% endif %}"></span>
+          <article class="rounded-2xl bg-slate-900/60 border border-slate-800 p-4">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+              <h3 class="text-xs font-bold text-slate-100">{{ event.title }}</h3>
+              <time class="text-[10px] font-mono text-slate-500">{{ event.occurred_at|date:"M d, Y · H:i" }}</time>
+            </div>
+            <p class="mt-2 text-xs leading-relaxed text-slate-400">{{ event.description }}</p>
+          </article>
+        </li>
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="text-xs text-slate-500">No health or treatment events have been recorded yet.</p>
+      {% endif %}
+    </section>
   </div>
 </div>
 {% endblock %}

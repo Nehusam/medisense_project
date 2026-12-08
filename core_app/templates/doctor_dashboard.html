@@ -117,6 +117,38 @@
         </div>
     </div>
 
+    <!-- DOCTOR FOLLOW-UP QUEUE -->
+    <section class="bg-slate-900/60 border border-slate-800 backdrop-blur-md rounded-2xl p-6 space-y-5 shadow-xl">
+        <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 border-b border-slate-800 pb-4">
+            <div>
+                <p class="text-xs font-bold uppercase tracking-wider text-violet-300">Care coordination</p>
+                <h2 class="mt-1 text-lg font-bold text-white">Doctor Follow-up Queue</h2>
+                <p class="mt-1 text-[10px] text-slate-500">Recent high vitals screenings, overdue refills, and scheduled visits in the next 7 days.</p>
+            </div>
+            <span class="text-xs font-semibold text-slate-400">{{ follow_up_queue|length }} item(s)</span>
+        </div>
+
+        {% if follow_up_queue %}
+        <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {% for item in follow_up_queue %}
+            <article class="rounded-xl border p-4 {% if item.kind == 'vital' %}border-rose-500/20 bg-rose-500/5{% elif item.kind == 'refill' %}border-amber-500/20 bg-amber-500/5{% else %}border-cyan-500/20 bg-cyan-500/5{% endif %}">
+                <div class="flex items-start justify-between gap-3">
+                    <div>
+                        <p class="text-sm font-bold text-white">{% if item.patient.user %}{{ item.patient.user.get_full_name|default:item.patient.user.username }}{% else %}{{ item.patient.name }}{% endif %}</p>
+                        <p class="mt-1 text-xs font-semibold {% if item.kind == 'vital' %}text-rose-300{% elif item.kind == 'refill' %}text-amber-300{% else %}text-cyan-300{% endif %}">{{ item.title }}</p>
+                    </div>
+                    <span class="whitespace-nowrap text-[10px] text-slate-500">{{ item.sort_at|date:"M d, H:i" }}</span>
+                </div>
+                <p class="mt-2 text-xs leading-relaxed text-slate-400">{{ item.detail }}</p>
+                <a href="{% url 'patient_detail' item.patient.id %}" class="mt-3 inline-flex text-xs font-bold text-cyan-300 hover:text-cyan-200 hover:underline">Open patient record →</a>
+            </article>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="rounded-xl border border-slate-800 bg-slate-950/40 p-5 text-sm text-slate-500">No follow-up items match these criteria right now.</p>
+        {% endif %}
+    </section>
+
     <!-- CLINICAL NOTE ACKNOWLEDGMENTS -->
     <section class="bg-slate-900/60 border border-slate-800 backdrop-blur-md rounded-2xl p-6 space-y-5 shadow-xl">
         <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 border-b border-slate-800 pb-4">
@@ -161,11 +193,20 @@
         <div class="lg:col-span-2 bg-slate-900/60 border border-slate-800 backdrop-blur-md rounded-2xl p-6 space-y-6 shadow-xl">
             <!-- ASSIGNED PATIENTS HEADER -->
             <div class="flex items-center justify-between border-b border-slate-800 pb-4">
-                <h2 class="text-base font-bold text-white">Assigned Patients</h2>
-                <a href="{% url 'add_patient' %}" 
-                   class="px-3.5 py-1.5 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold rounded-xl text-xs transition flex items-center gap-1.5 shadow-md shadow-cyan-500/20">
-                    <span>+</span> Add Patient
-                </a>
+                <div>
+                    <h2 class="text-base font-bold text-white">Assigned Patients</h2>
+                    <p class="mt-1 text-[10px] text-slate-500">Adherence estimate uses missed doses (45%), missed streak (35%), and vital deviation (20%); heuristic only.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <a href="{% url 'add_patient' %}"
+                       class="px-3 py-1.5 border border-slate-700 text-slate-300 hover:bg-slate-800 font-bold rounded-xl text-xs transition">
+                        Assign Existing
+                    </a>
+                    <a href="{% url 'create_patient_account' %}"
+                       class="px-3.5 py-1.5 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold rounded-xl text-xs transition flex items-center gap-1.5 shadow-md shadow-cyan-500/20">
+                        <span>+</span> Create Patient
+                    </a>
+                </div>
             </div>
 
             <div class="overflow-x-auto">
@@ -175,7 +216,7 @@
                             <th class="pb-3 px-3">Patient Name</th>
                             <th class="pb-3 px-3">Age</th>
                             <th class="pb-3 px-3">Email</th>
-                            <th class="pb-3 px-3">Status</th>
+                            <th class="pb-3 px-3">Screening / Adherence</th>
                             <th class="pb-3 px-3 text-center">Action</th>
                         </tr>
                     </thead>

@@ -19,9 +19,28 @@ class Patient(models.Model):
     age = models.PositiveIntegerField() # Mandatory field
     phone = models.CharField(max_length=15, default="919876543210", help_text="Enter phone number with country code without + (e.g. 919876543210)")
     condition = models.CharField(max_length=50, default='general')
+    must_change_password = models.BooleanField(default=False)
 
     def __str__(self):
         return self.name
+
+
+class PatientSymptomEntry(models.Model):
+    SEVERITY_CHOICES = [(value, f'{value}/10') for value in range(1, 11)]
+
+    patient = models.ForeignKey(
+        Patient, on_delete=models.CASCADE, related_name='symptom_entries'
+    )
+    symptom = models.CharField(max_length=120)
+    severity = models.PositiveSmallIntegerField(choices=SEVERITY_CHOICES)
+    notes = models.TextField(blank=True)
+    logged_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-logged_at']
+
+    def __str__(self):
+        return f'{self.patient.name} - {self.symptom} ({self.severity}/10)'
 
 # 3. Medication Log Table (To track daily dose)
 class MedicationLog(models.Model):
@@ -96,6 +115,13 @@ class AIRiskAssessment(models.Model):
         return f"{self.vital.patient.name} - {self.risk_level} ({self.risk_score})"
 
 class Medication(models.Model):
+    DOSE_SCHEDULE_CHOICES = [
+        ('NOT_SPECIFIED', 'Not specified'),
+        ('BEFORE_MEAL', 'Before meal'),
+        ('AFTER_MEAL', 'After meal'),
+        ('FIXED_TIME', 'Fixed time'),
+    ]
+
     PHARMACY_STATUS_CHOICES = [
         ('IN_STOCK', 'In Stock'),
         ('DUE_FOR_REFILL', 'Due for Refill'),
@@ -109,6 +135,12 @@ class Medication(models.Model):
     medicine_name = models.CharField(max_length=100)
     dosage = models.CharField(max_length=50)
     timing = models.CharField(max_length=50)
+    dose_schedule_type = models.CharField(
+        max_length=20,
+        choices=DOSE_SCHEDULE_CHOICES,
+        default='NOT_SPECIFIED',
+    )
+    scheduled_time = models.TimeField(null=True, blank=True)
     is_taken_today = models.BooleanField(default=False)
     total_quantity = models.PositiveIntegerField(default=30)
     remaining_pills = models.PositiveIntegerField(default=30)
@@ -150,6 +182,34 @@ class Medication(models.Model):
     def __str__(self):
         username = self.patient.user.username if (self.patient and self.patient.user) else getattr(self.patient, 'name', 'Unknown')
         return f"{self.medicine_name} - {username}"
+
+
+class MedicationDoseLog(models.Model):
+    DOSE_SLOT_CHOICES = [
+        ('MORNING', 'Morning'),
+        ('AFTERNOON', 'Afternoon'),
+        ('EVENING', 'Evening'),
+        ('FIXED_TIME', 'Fixed time'),
+    ]
+
+    medication = models.ForeignKey(
+        Medication, on_delete=models.CASCADE, related_name='dose_logs'
+    )
+    dose_date = models.DateField()
+    dose_slot = models.CharField(max_length=12, choices=DOSE_SLOT_CHOICES)
+    logged_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-dose_date', '-logged_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['medication', 'dose_date', 'dose_slot'],
+                name='unique_medication_dose_per_day_slot',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.medication} - {self.get_dose_slot_display()} on {self.dose_date}'
 
 
 class Appointment(models.Model):

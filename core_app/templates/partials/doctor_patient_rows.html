@@ -21,6 +21,19 @@
     {% else %}
       <span class="px-3 py-1 text-xs font-semibold rounded-full bg-slate-800 text-slate-400 border border-slate-700">No assessment</span>
     {% endif %}
+    <div class="mt-2 min-w-48">
+      <div class="flex items-center gap-2">
+        <span class="text-[10px] font-bold uppercase tracking-wide {% if patient.adherence_risk_level == 'HIGH' %}text-rose-300{% elif patient.adherence_risk_level == 'MODERATE' %}text-amber-300{% else %}text-emerald-300{% endif %}">
+          Adherence {{ patient.adherence_risk_level }}
+        </span>
+        <span class="text-xs font-extrabold text-violet-200">{{ patient.adherence_risk_score }}%</span>
+      </div>
+      <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
+        Dose adherence {{ patient.adherence_features.dose_adherence_rate|floatformat:0 }}%;
+        missed streak {{ patient.adherence_features.missed_streak }} day(s);
+        vital deviation {{ patient.adherence_features.vital_deviation_score|floatformat:2 }}.
+      </p>
+    </div>
   </td>
   <td class="py-3 px-4 text-center">
     <div class="flex items-center justify-center gap-2">

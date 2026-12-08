@@ -1,27 +1,32 @@
 import re
 import json
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from django.shortcuts import render, get_object_or_404, redirect
 from django.http import HttpResponse, Http404, HttpResponseForbidden
 from django.core.exceptions import ValidationError
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.db.models import OuterRef, Q, Subquery
 from django.contrib.auth.models import User
+from django.contrib.auth.forms import PasswordChangeForm
 from django.contrib import messages
+from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from django.contrib.auth import authenticate, login, logout
 from django.utils import timezone
+from django.utils.dateparse import parse_time
 from django.views.decorators.cache import never_cache
 from django.template.loader import render_to_string
 from django.http import JsonResponse
 from io import BytesIO
 from xml.sax.saxutils import escape
-from .models import Patient, DoctorProfile, PatientVital, PatientThreshold, PatientCaseSheetNote, AIRiskAssessment, Medication, Appointment, EmergencyAlert, DiagnosticReport, SecureMessage
-from .forms import SecureMessageForm
+from .models import Patient, DoctorProfile, PatientVital, PatientThreshold, PatientCaseSheetNote, PatientSymptomEntry, AIRiskAssessment, Medication, MedicationDoseLog, MedicationLog, Appointment, EmergencyAlert, DiagnosticReport, SecureMessage
+from .medication_schedules import medication_dose_slots
+from .ml_features import build_patient_behavioral_features
+from .forms import DoctorPatientOnboardingForm, PatientSymptomEntryForm, SecureMessageForm
 from .ai_services import analyze_diagnostic_report
 
 def _get_doctor_patient_or_404(request, patient_id):
@@ -239,6 +244,11 @@ def login_view(request):
 
             login(request, user)
 
+            if Patient.objects.filter(
+                user=user, must_change_password=True
+            ).exists():
+                return redirect('initial_password_change')
+
             # 3. Honor 'next' parameter if user was redirected from a protected URL
             if next_url:
                 return redirect(next_url)
@@ -256,6 +266,30 @@ def login_view(request):
             messages.error(request, "Invalid username/email or password.")
 
     return render(request, 'login.html', {'portal': portal, 'next': next_url})
+
+
+@login_required
+@never_cache
+def initial_password_change_view(request):
+    patient = get_object_or_404(Patient, user=request.user)
+    if not patient.must_change_password:
+        return redirect('patient_dashboard')
+
+    form = PasswordChangeForm(request.user, request.POST or None)
+    for name, field in form.fields.items():
+        field.widget.attrs.update({
+            'class': 'w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-cyan-400',
+            'autocomplete': 'current-password' if name == 'old_password' else 'new-password',
+        })
+    if request.method == 'POST' and form.is_valid():
+        form.save()
+        patient.must_change_password = False
+        patient.save(update_fields=['must_change_password'])
+        update_session_auth_hash(request, request.user)
+        messages.success(request, 'Your password has been updated.')
+        return redirect('patient_dashboard')
+
+    return render(request, 'initial_password_change.html', {'form': form})
 
 @never_cache
 def logout_view(request):
@@ -419,6 +453,7 @@ def patient_dashboard_view(request):
     vitals_history = []
     latest_report = None
     case_notes = PatientCaseSheetNote.objects.none()
+    symptom_entries = PatientSymptomEntry.objects.none()
 
     today = timezone.now().date()
 
@@ -430,8 +465,12 @@ def patient_dashboard_view(request):
         ).exclude(last_taken_date=today).update(is_taken_today=False)
 
         latest_vital = PatientVital.objects.filter(patient=patient_profile).order_by('-logged_at').first()
-        medications = Medication.objects.filter(patient=patient_profile).order_by('-created_at')
+        medications = list(
+            Medication.objects.filter(patient=patient_profile).order_by('-created_at')
+        )
+        _attach_dose_statuses(medications, today=today)
         case_notes = PatientCaseSheetNote.objects.filter(patient=patient_profile).select_related('doctor__user')[:10]
+        symptom_entries = PatientSymptomEntry.objects.filter(patient=patient_profile)[:5]
         
         latest_report = DiagnosticReport.objects.filter(patient=patient_profile).order_by('-created_at').first()
 
@@ -441,10 +480,12 @@ def patient_dashboard_view(request):
             scheduled_date__gte=today
         ).order_by('scheduled_date', 'scheduled_time')
 
-        total_meds = medications.count()
-        if total_meds > 0:
-            taken_count = medications.filter(is_taken_today=True, last_taken_date=today).count()
-            adherence_rate = round((taken_count / total_meds) * 100)
+        expected_doses = sum(len(med.dose_statuses) for med in medications)
+        taken_doses = sum(
+            1 for med in medications for dose in med.dose_statuses if dose['taken']
+        )
+        if expected_doses:
+            adherence_rate = round((taken_doses / expected_doses) * 100)
 
         vitals_qs = list(PatientVital.objects.filter(patient=patient_profile).order_by('-logged_at')[:10])
         vitals_qs.reverse() 
@@ -468,10 +509,69 @@ def patient_dashboard_view(request):
         'vitals_history_json': json.dumps(vitals_history),
         'latest_report': latest_report,
         'case_notes': case_notes,
+        'symptom_entries': symptom_entries,
+        'symptom_form': PatientSymptomEntryForm(),
         'today': today,
     }
 
     return render(request, 'patient_dashboard.html', context)
+
+
+def _attach_dose_statuses(medications, *, today):
+    """Attach today's per-slot completion state to a list of medications."""
+    if not medications:
+        return medications
+
+    taken_by_medication = {}
+    for medication_id, dose_slot in MedicationDoseLog.objects.filter(
+        medication_id__in=[med.id for med in medications],
+        dose_date=today,
+    ).values_list('medication_id', 'dose_slot'):
+        taken_by_medication.setdefault(medication_id, set()).add(dose_slot)
+
+    for medication in medications:
+        slots = medication_dose_slots(medication)
+        taken_slots = taken_by_medication.get(medication.id, set())
+        # Retain a single legacy daily checkmark as one dose when no new
+        # dose-level record exists. Older records cannot identify other slots.
+        if (
+            not taken_slots
+            and medication.is_taken_today
+            and medication.last_taken_date == today
+            and slots
+        ):
+            taken_slots = {slots[0][0]}
+
+        medication.dose_statuses = [
+            {'value': value, 'label': label, 'taken': value in taken_slots}
+            for value, label in slots
+        ]
+        fully_taken = bool(slots) and all(value in taken_slots for value, _label in slots)
+        medication.is_taken_today = fully_taken
+        medication.last_taken_date = today if fully_taken else None
+
+    return medications
+
+
+@login_required
+@require_POST
+def log_symptom_entry_view(request):
+    try:
+        patient = Patient.objects.get(user=request.user)
+    except Patient.DoesNotExist:
+        messages.error(request, 'A patient profile is required to log symptoms.')
+        return redirect('patient_dashboard')
+
+    form = PatientSymptomEntryForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, 'Enter a symptom and select a severity from 1 to 10.')
+        return redirect('patient_dashboard')
+
+    entry = form.save(commit=False)
+    entry.patient = patient
+    entry.save()
+    messages.success(request, 'Your symptom entry was saved for your care team.')
+    return redirect('patient_dashboard')
 
 @login_required
 def add_patient(request):
@@ -499,6 +599,62 @@ def add_patient(request):
         'unassigned_patients': unassigned_patients
     }
     return render(request, 'add_patient.html', context)
+
+
+@login_required
+@never_cache
+def create_patient_account_view(request):
+    try:
+        doctor = request.user.doctor_profile
+    except DoctorProfile.DoesNotExist:
+        return HttpResponseForbidden('Only doctors can create patient accounts.')
+
+    form = DoctorPatientOnboardingForm(request.POST or None)
+    if request.method == 'POST' and form.is_valid():
+        data = form.cleaned_data
+        today = timezone.localdate()
+        with transaction.atomic():
+            patient_user = User.objects.create_user(
+                username=data['username'],
+                email=data['email'],
+                first_name=data['name'],
+                password=data['temporary_password'],
+            )
+            patient = Patient.objects.create(
+                user=patient_user,
+                doctor=doctor,
+                name=data['name'],
+                age=data['age'],
+                phone=data['phone'],
+                condition=data['condition'],
+                must_change_password=True,
+            )
+
+            if data['initial_medication_name']:
+                quantity = 30
+                Medication.objects.create(
+                    patient=patient,
+                    prescribed_by=doctor,
+                    medicine_name=data['initial_medication_name'],
+                    dosage=data['initial_medication_dosage'],
+                    timing=data['initial_medication_timing'],
+                    dose_schedule_type=data['initial_medication_schedule_type'],
+                    scheduled_time=data['initial_medication_time'],
+                    total_quantity=quantity,
+                    remaining_pills=quantity,
+                    last_refilled_date=today,
+                    refill_due_date=today + timedelta(days=quantity),
+                    pharmacy_status='IN_STOCK',
+                )
+
+        messages.success(
+            request,
+            f"Patient account created for {patient.name}. Share the username and "
+            "temporary password securely; the patient must change it at first login.",
+        )
+        return redirect('doctor_dashboard')
+
+    return render(request, 'create_patient.html', {'form': form})
 
 @login_required
 @require_POST
@@ -577,11 +733,18 @@ def doctor_dashboard(request):
         search_query = request.GET.get('q', '').strip()
         latest_risk = AIRiskAssessment.objects.filter(
             vital__patient=OuterRef('pk')
-        ).order_by('-vital__logged_at').values('risk_level')[:1]
-        assigned_patients = assigned_patients.annotate(latest_risk_level=Subquery(latest_risk))
+        ).order_by('-assessed_at').values('risk_level')[:1]
+        latest_risk_at = AIRiskAssessment.objects.filter(
+            vital__patient=OuterRef('pk')
+        ).order_by('-assessed_at').values('assessed_at')[:1]
+        assigned_patients = assigned_patients.annotate(
+            latest_risk_level=Subquery(latest_risk),
+            latest_risk_at=Subquery(latest_risk_at),
+        )
         high_risk_patient_count = assigned_patients.filter(
             latest_risk_level__in=['HIGH', 'CRITICAL']
         ).count()
+        follow_up_patients = list(assigned_patients.select_related('user'))
         patients = assigned_patients
         if search_query:
             patients = assigned_patients.filter(
@@ -605,10 +768,14 @@ def doctor_dashboard(request):
             status='SCHEDULED',
             scheduled_date__gte=today
         ).order_by('scheduled_date', 'scheduled_time')
+        follow_up_queue = _build_doctor_follow_up_queue(
+            current_doctor, follow_up_patients, today=today
+        )
 
     except DoctorProfile.DoesNotExist:
         current_doctor = None
         patients = Patient.objects.none()
+        follow_up_queue = []
         total_patients = 0
         active_sos_alerts = EmergencyAlert.objects.none()
         weekly_schedules = Appointment.objects.none()
@@ -618,9 +785,17 @@ def doctor_dashboard(request):
         high_risk_patient_count = 0
         report_count = 0
 
+    patients = list(patients)
+    for patient in patients:
+        behavioral_features = build_patient_behavioral_features(patient)
+        patient.adherence_risk_score = behavioral_features['adherence_risk_score']
+        patient.adherence_risk_level = behavioral_features['adherence_risk_level']
+        patient.adherence_features = behavioral_features
+
     context = {
         'doctor': current_doctor,
         'patients': patients,
+        'follow_up_queue': follow_up_queue,
         'total_patients': total_patients,
         'active_sos_alerts': active_sos_alerts,
         'weekly_schedules': weekly_schedules, 
@@ -634,6 +809,79 @@ def doctor_dashboard(request):
         return render(request, 'partials/doctor_patient_rows.html', context)
 
     return render(request, 'doctor_dashboard.html', context)
+
+
+def _build_doctor_follow_up_queue(doctor, patients, *, today, limit=12):
+    """Build a short dashboard queue from current clinical and scheduling data."""
+    queue = []
+    recent_cutoff = today - timedelta(days=30)
+
+    for patient in patients:
+        risk_level = patient.latest_risk_level
+        risk_at = patient.latest_risk_at
+        if (
+            risk_level in {'HIGH', 'CRITICAL'}
+            and risk_at
+            and timezone.localtime(risk_at).date() >= recent_cutoff
+        ):
+            priority = 0 if risk_level == 'CRITICAL' else 1
+            queue.append({
+                'patient': patient,
+                'kind': 'vital',
+                'priority': priority,
+                'sort_at': risk_at,
+                'title': f'{risk_level.title()} vitals screening',
+                'detail': 'Review the latest vitals screening and its recommendation.',
+            })
+
+    overdue_medications = Medication.objects.filter(
+        patient__doctor=doctor,
+        refill_due_date__lt=today,
+        pharmacy_status__in=['DUE_FOR_REFILL', 'REFILL_REQUESTED', 'OVERDUE'],
+    ).select_related('patient', 'patient__user').order_by('refill_due_date')
+    for medication in overdue_medications:
+        overdue_days = (today - medication.refill_due_date).days
+        queue.append({
+            'patient': medication.patient,
+            'kind': 'refill',
+            'priority': 2,
+            'sort_at': _timeline_datetime(medication.refill_due_date),
+            'title': 'Overdue medication refill',
+            'detail': f'{medication.medicine_name} · {overdue_days} day(s) overdue.',
+        })
+
+    now_time = timezone.localtime().time()
+    upcoming_appointments = Appointment.objects.filter(
+        doctor=doctor,
+        status='SCHEDULED',
+        scheduled_date__lte=today + timedelta(days=7),
+    ).filter(
+        Q(scheduled_date__gt=today)
+        | Q(scheduled_date=today, scheduled_time__gte=now_time)
+    ).select_related('patient', 'patient__user').order_by(
+        'scheduled_date', 'scheduled_time'
+    )
+    for appointment in upcoming_appointments:
+        scheduled_at = datetime.combine(
+            appointment.scheduled_date, appointment.scheduled_time
+        )
+        queue.append({
+            'patient': appointment.patient,
+            'kind': 'appointment',
+            'priority': 3,
+            'sort_at': _timeline_datetime(scheduled_at),
+            'title': 'Upcoming appointment',
+            'detail': (
+                f"{appointment.scheduled_date:%b %d} at "
+                f"{appointment.scheduled_time:%H:%M} · "
+                f"{appointment.get_appointment_type_display()}"
+            ),
+        })
+
+    return sorted(
+        queue,
+        key=lambda item: (item['priority'], item['sort_at']),
+    )[:limit]
 
 
 @login_required
@@ -740,16 +988,120 @@ def patient_detail_view(request, patient_id):
         patient=patient,
         is_taken_today=True
     ).exclude(last_taken_date=today).update(is_taken_today=False)
-    medications = Medication.objects.filter(patient=patient).order_by('-created_at')
+    medications = list(
+        Medication.objects.filter(patient=patient).order_by('-created_at')
+    )
+    _attach_dose_statuses(medications, today=today)
+    behavioral_features = build_patient_behavioral_features(patient, today=today)
+    patient_timeline = _build_patient_timeline(patient)
     
     context = {
         'patient': patient,
         'latest_vital': latest_vital,
         'latest_report': latest_report,
         'medications': medications,
+        'behavioral_features': behavioral_features,
+        'patient_timeline': patient_timeline,
         'today': today,
     }
     return render(request, 'patient_detail.html', context)
+
+
+def _timeline_datetime(value):
+    """Normalize date and datetime values so timeline events sort consistently."""
+    if not isinstance(value, datetime):
+        value = datetime.combine(value, datetime.min.time())
+    if timezone.is_naive(value):
+        return timezone.make_aware(value)
+    return value
+
+
+def _build_patient_timeline(patient, limit=50):
+    """Collect recent clinical and treatment events for a patient's timeline."""
+    events = []
+
+    def add(event_type, occurred_at, title, description):
+        events.append({
+            'type': event_type,
+            'occurred_at': _timeline_datetime(occurred_at),
+            'title': title,
+            'description': description,
+        })
+
+    for vital in PatientVital.objects.filter(patient=patient).order_by('-logged_at')[:limit]:
+        add(
+            'vital', vital.logged_at, 'Vitals recorded',
+            f"BP {vital.systolic_bp}/{vital.diastolic_bp} mmHg; "
+            f"HR {vital.heart_rate} bpm; glucose {vital.blood_sugar:g} mg/dL; "
+            f"SpO2 {vital.spo2_level:g}%",
+        )
+
+    for log in MedicationLog.objects.filter(patient=patient).order_by('-date', '-id')[:limit]:
+        doses = (
+            ('Morning', log.morning_dose),
+            ('Afternoon', log.afternoon_dose),
+            ('Evening', log.evening_dose),
+        )
+        summary = '; '.join(
+            f"{label}: {'marked taken' if taken else 'not marked taken'}"
+            for label, taken in doses
+        )
+        add('medication_log', log.date, 'Medication log', summary)
+
+    for log in MedicationDoseLog.objects.filter(
+        medication__patient=patient
+    ).select_related('medication').order_by('-logged_at')[:limit]:
+        add(
+            'dose_log', log.logged_at, 'Medication dose recorded',
+            f"{log.medication.medicine_name} · "
+            f"{log.get_dose_slot_display()} dose marked taken.",
+        )
+
+    for medication in Medication.objects.filter(patient=patient).order_by('-created_at')[:limit]:
+        schedule_description = medication.get_dose_schedule_type_display()
+        if medication.dose_schedule_type == 'FIXED_TIME' and medication.scheduled_time:
+            schedule_description += f' at {medication.scheduled_time:%H:%M}'
+        add(
+            'prescription', medication.created_at, 'Prescription recorded',
+            f"{medication.medicine_name} · {medication.dosage} · "
+            f"{medication.timing} · {schedule_description}",
+        )
+        if medication.last_refilled_date:
+            add(
+                'refill', medication.last_refilled_date, 'Most recent refill recorded',
+                f"{medication.medicine_name}; pharmacy status: "
+                f"{medication.get_pharmacy_status_display()}.",
+            )
+
+    for appointment in Appointment.objects.filter(patient=patient).order_by('-scheduled_date', '-scheduled_time')[:limit]:
+        scheduled_at = datetime.combine(appointment.scheduled_date, appointment.scheduled_time)
+        description = appointment.get_appointment_type_display()
+        if appointment.reason:
+            description += f" · {appointment.reason}"
+        add(
+            'appointment', scheduled_at,
+            f"Appointment · {appointment.get_status_display()}", description,
+        )
+
+    for report in DiagnosticReport.objects.filter(patient=patient).order_by('-created_at')[:limit]:
+        add(
+            'report', report.created_at, 'Diagnostic report uploaded',
+            f"{report.status_flag} · {report.summary}",
+        )
+
+    for note in PatientCaseSheetNote.objects.filter(patient=patient).order_by('-created_at')[:limit]:
+        description = note.clinical_impression
+        if note.recommended_action:
+            description += f" · Recommended: {note.recommended_action}"
+        add('clinical_note', note.created_at, 'Clinical note', description)
+
+    for symptom in PatientSymptomEntry.objects.filter(patient=patient).order_by('-logged_at')[:limit]:
+        description = f'{symptom.symptom} · Patient-reported severity {symptom.severity}/10'
+        if symptom.notes:
+            description += f' · {symptom.notes}'
+        add('symptom', symptom.logged_at, 'Patient-reported symptom', description)
+
+    return sorted(events, key=lambda event: event['occurred_at'], reverse=True)[:limit]
 
 
 @login_required
@@ -987,13 +1339,27 @@ def add_medication_view(request, patient_id):
     med_name = request.POST.get('medicine_name', '').strip()
     dosage = request.POST.get('dosage', '').strip()
     timing = request.POST.get('timing', 'Morning')
+    schedule_type = request.POST.get('dose_schedule_type', 'NOT_SPECIFIED')
+    scheduled_time_value = request.POST.get('scheduled_time', '').strip()
+    allowed_schedule_types = {
+        value for value, _label in Medication.DOSE_SCHEDULE_CHOICES
+    }
+    scheduled_time = parse_time(scheduled_time_value) if scheduled_time_value else None
     try:
         total_quantity = max(int(request.POST.get('total_quantity', 30)), 1)
     except (TypeError, ValueError):
         total_quantity = 30
     today = timezone.now().date()
 
-    if med_name and dosage:
+    if schedule_type not in allowed_schedule_types:
+        messages.error(request, 'Choose a valid dose schedule.')
+    elif scheduled_time_value and scheduled_time is None:
+        messages.error(request, 'Enter a valid clock time.')
+    elif schedule_type == 'FIXED_TIME' and scheduled_time is None:
+        messages.error(request, 'Enter the prescribed time for a fixed-time schedule.')
+    elif schedule_type != 'FIXED_TIME' and scheduled_time is not None:
+        messages.error(request, 'Only fixed-time schedules use a clock time.')
+    elif med_name and dosage:
         Medication.objects.create(
             patient=patient,
             prescribed_by=request.user.doctor_profile,
@@ -1004,7 +1370,9 @@ def add_medication_view(request, patient_id):
             pharmacy_status='IN_STOCK',
             medicine_name=med_name,
             dosage=dosage,
-            timing=timing
+            timing=timing,
+            dose_schedule_type=schedule_type,
+            scheduled_time=scheduled_time,
         )
         messages.success(request, f"Prescription added for {patient.name}!")
     else:
@@ -1021,6 +1389,56 @@ def delete_medication_view(request, patient_id, med_id):
     medication.delete()
     messages.success(request, f"Removed {med_name} from {patient.name}'s prescriptions.")
     return redirect('patient_detail', patient_id=patient_id)
+
+
+@login_required
+@require_POST
+def log_medication_dose_view(request, med_id):
+    medication = get_object_or_404(Medication, id=med_id)
+    if not hasattr(request.user, 'patient_profile') or medication.patient != request.user.patient_profile:
+        raise Http404
+
+    dose_slot = request.POST.get('dose_slot', '')
+    scheduled_slots = dict(medication_dose_slots(medication))
+    if dose_slot not in scheduled_slots:
+        raise Http404
+
+    today = timezone.localdate()
+    with transaction.atomic():
+        _dose_log, created = MedicationDoseLog.objects.get_or_create(
+            medication=medication,
+            dose_date=today,
+            dose_slot=dose_slot,
+        )
+        if created:
+            if medication.remaining_pills > 0:
+                medication.remaining_pills -= 1
+            medication.refresh_refill_status(today=today)
+            taken_slots = set(
+                MedicationDoseLog.objects.filter(
+                    medication=medication,
+                    dose_date=today,
+                ).values_list('dose_slot', flat=True)
+            )
+            prescribed_slots = set(scheduled_slots)
+            completed = bool(prescribed_slots) and prescribed_slots.issubset(taken_slots)
+            medication.is_taken_today = completed
+            medication.last_taken_date = today if completed else None
+            medication.save(update_fields=[
+                'remaining_pills',
+                'pharmacy_status',
+                'is_taken_today',
+                'last_taken_date',
+            ])
+            messages.success(
+                request,
+                f"Marked the {scheduled_slots[dose_slot].lower()} dose of "
+                f"{medication.medicine_name} as taken.",
+            )
+        else:
+            messages.info(request, 'That dose has already been recorded today.')
+
+    return redirect('patient_dashboard')
 
 
 @login_required

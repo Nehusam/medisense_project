@@ -2,7 +2,7 @@ from django.contrib.auth.models import User
 from django.test import TestCase
 from django.utils import timezone
 
-from core_app.models import Medication, Patient
+from core_app.models import Medication, MedicationDoseLog, Patient
 
 
 class DailyMedicineReminderTests(TestCase):
@@ -47,3 +47,38 @@ class DailyMedicineReminderTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Taken Today')
         self.assertNotContains(response, 'Take Pill')
+
+    def test_twice_daily_medicine_records_each_dose_once(self):
+        self.medication.timing = 'Morning and Evening'
+        self.medication.remaining_pills = 10
+        self.medication.save(update_fields=['timing', 'remaining_pills'])
+
+        response = self.client.get('/patient/')
+        self.assertContains(response, 'Take Pill · Morning')
+        self.assertContains(response, 'Take Pill · Evening')
+
+        self.client.post(
+            f'/patient/medication/{self.medication.pk}/log-dose/',
+            {'dose_slot': 'MORNING'},
+        )
+        self.medication.refresh_from_db()
+        self.assertEqual(self.medication.remaining_pills, 9)
+        self.assertFalse(self.medication.is_taken_today)
+
+        # Repeating the same request does not consume another pill.
+        self.client.post(
+            f'/patient/medication/{self.medication.pk}/log-dose/',
+            {'dose_slot': 'MORNING'},
+        )
+        self.assertEqual(MedicationDoseLog.objects.filter(medication=self.medication).count(), 1)
+        self.medication.refresh_from_db()
+        self.assertEqual(self.medication.remaining_pills, 9)
+
+        self.client.post(
+            f'/patient/medication/{self.medication.pk}/log-dose/',
+            {'dose_slot': 'EVENING'},
+        )
+        self.medication.refresh_from_db()
+        self.assertEqual(MedicationDoseLog.objects.filter(medication=self.medication).count(), 2)
+        self.assertEqual(self.medication.remaining_pills, 8)
+        self.assertTrue(self.medication.is_taken_today)

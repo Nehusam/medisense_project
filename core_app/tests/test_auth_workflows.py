@@ -86,6 +86,31 @@ class AuthenticationWorkflowTests(TestCase):
         another_user.refresh_from_db()
         self.assertTrue(another_user.is_active)
 
+    def test_deactivated_user_stays_hidden_after_admin_dashboard_refresh(self):
+        admin = User.objects.create_user(
+            username='test_admin',
+            password='AdminPassword123!',
+            is_staff=True,
+        )
+        another_user = User.objects.create_user(
+            username='removed_patient',
+            password='PatientPassword123!',
+        )
+        self.client.force_login(admin)
+
+        response = self.client.post(
+            reverse('delete_user', args=[another_user.id]),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        another_user.refresh_from_db()
+        self.assertFalse(another_user.is_active)
+
+        response = self.client.get(reverse('admin_dashboard'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'removed_patient')
+
     def test_registration_saves_uploaded_report_to_patient_profile(self):
         response = self.client.post(reverse('register'), {
             'role': 'patient',

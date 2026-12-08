@@ -12,14 +12,17 @@
 
 ---
 
-## 2. Next Priority: Live Adherence Risk Score (Mini-Project Conclusion)
-* **Definition**: A dynamic, real-time index (0–100% / Low, Moderate, High) predicting patient treatment non-compliance and health deterioration risk.
+## 2. Delivered: Heuristic Adherence Risk Estimate
+* **Interpretation**: A project heuristic for prioritizing review. It is not clinically validated and is not a probability of non-compliance or health deterioration.
 * **Core Heuristic Formula**:
   $$\text{Adherence Risk Score} = (0.45 \times \text{Missed Dose Rate}) + (0.35 \times \text{Missed Streak Penalty}) + (0.20 \times \text{Vital Spike Factor})$$
-* **Planned Tiers**:
-  * 🟢 **Low Risk (0–25%)**: Consistent compliance; stable vitals.
-  * 🟡 **Moderate Risk (26–59%)**: Catch-up reminders triggered on dashboard.
-  * 🔴 **High Risk (60–100%)**: Highlighted at top of doctor roster; 1-click WhatsApp intervention active.
+  * Missed Dose Rate = 1 minus the 30-day dose adherence rate.
+  * Missed Streak Penalty = consecutive missed days divided by the lookback window, capped at 1.
+  * Vital Spike Factor = normalized deviation from configured or default vital ranges.
+* **Tiers**:
+  * 🟢 **Low (0–25%)**
+  * 🟡 **Moderate (26–59%)**
+  * 🔴 **High (60–100%)**
 
 ---
 
